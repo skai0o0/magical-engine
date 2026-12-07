@@ -130,3 +130,13 @@ Theo thiết kế Advisor duyệt tại `ccd1d1c`, L3.3.1 dùng profile và cred
 Grant do người vận hành cấp, thu hồi hoặc thay thế riêng và gắn với profile revision. Journal SQLite ghi reservation trước dispatch. Khóa tiến trình độc lập giúp phân biệt lượt còn chạy với lượt bị gián đoạn. Restart giữ quota và lưu outcome không rõ thay vì replay. Snapshot live v2 giữ cùng kho với v1, không sửa file v1.
 
 Exact counter chạy helper vocabulary-only với tokenizer/template đã ghim và GGUF metadata. Kiểm tra offline trên build Colab khớp 16 prompt count nghiên cứu và một projection Unicode động. Backend Windows cần provision helper và binding trước khi live khả dụng. Quyết định tích hợp tiếp theo chờ source review và smoke test live phải được duyệt riêng. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Kiểm thử](acceptance/L3.3.1-live-decision-adapter.md)
+
+## D-018 · Native OpenRouter Decisions và ngân sách managed
+
+Technical Advisor duyệt thiết kế điều chỉnh tại `6b412e32019636d2a780177fdf9a0f1fa384f669`. Native là adapter production được chọn. Qwen Generative Assessment P+ giữ vai trò experimental và Offline Fixture vẫn là mặc định của Inspector.
+
+Một HTTP request mang một Decision Projection P+ cùng tối đa ba câu trong catalog. Scope áp dụng theo một NPC, Session và Round. Provider phải được người vận hành duyệt. Engine ghim endpoint, route và mapping response identity, ưu tiên `data_collection=deny`. Native Choice cần trường `choice` và phân phối đủ ID. Native Score giữ evidence và ánh xạ theo cực đại duy nhất. Trường hợp đồng hạng giữ phân phối và trả `ambiguous_ordinal`. Snapshot v3 lưu usage cấp request và cho phép lỗi từng câu trong envelope hợp lệ.
+
+Grant native cấp riêng theo số dispatch, câu và byte. Cả hai adapter dùng một khóa dispatch ở mức tiến trình. Reservation tồn tại qua restart và outcome không rõ không được phát lại. Estimate byte/3 là thông tin đọc trước dispatch. Phí OpenRouter và chi phí upstream BYOK được hiển thị riêng nếu có. Trần token và tổng chi phí thực tế chưa có cơ chế cưỡng chế từ schema được công bố.
+
+Đã triển khai và kiểm chứng bằng mock. Live smoke cần phê duyệt ngân sách native riêng và fixture tổng hợp. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Kết quả kiểm thử](acceptance/L3.3.1-live-decision-adapter.md)

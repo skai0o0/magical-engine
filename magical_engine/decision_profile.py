@@ -110,12 +110,15 @@ def reject_secrets(value: dict) -> None:
 
 
 class DecisionProfileStore:
+    filename = "decision-inference.json"
+    profile_type = DecisionProfile
+
     def __init__(self, directory: Path):
-        self.path = directory / "decision-inference.json"
+        self.path = directory / self.filename
 
     def load(self) -> DecisionProfile | None:
         try:
-            profile = DecisionProfile.model_validate_json(self.path.read_bytes())
+            profile = self.profile_type.model_validate_json(self.path.read_bytes())
         except FileNotFoundError:
             return None
         except ValidationError:
@@ -127,7 +130,7 @@ class DecisionProfileStore:
         current = self.load()
         if edit.expected_revision != (current.revision if current else None):
             raise DecisionRequestError("Decision profile đã thay đổi.", 409, "profile_revision_conflict")
-        profile = DecisionProfile(**edit.model_dump(exclude={"expected_revision"}), revision=str(uuid4()))
+        profile = self.profile_type(**edit.model_dump(exclude={"expected_revision"}), revision=str(uuid4()))
         reject_secrets(profile.model_dump())
         temporary = NamedTemporaryFile(dir=self.path.parent, delete=False)
         try:

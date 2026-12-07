@@ -631,6 +631,12 @@ class DecisionSnapshotStore:
             snapshot = json.loads(path.read_text(encoding="utf-8"))
             trace = snapshot["trace"]
             if (trace["session_id"], trace["round_id"], trace["npc_id"]) == (session_id, round_id, npc_id):
+                if snapshot.get("schema_version") == 3:
+                    matches.append({"id": snapshot["id"], "created_at": snapshot["created_at"], "mode": "native",
+                                    "kind": ", ".join(question["question_id"] for question in snapshot["questions"]),
+                                    "failed": snapshot["error"] is not None or any(
+                                        answer["error"] is not None for answer in snapshot["answers"].values())})
+                    continue
                 matches.append({
                     "id": snapshot["id"], "created_at": snapshot["created_at"],
                     "kind": snapshot["question"]["kind"], "failed": snapshot["error"] is not None,

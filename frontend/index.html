@@ -130,10 +130,11 @@
           <summary>Decision Inspector (debug)</summary>
           <button id="open-decision-config" type="button" class="outline">Cấu hình Decision Model</button>
           <form id="decision-form">
-            <label>Chế độ<select id="decision-mode"><option value="offline">Offline Fixture</option><option value="live">Live Model</option></select></label>
+            <label>Chế độ<select id="decision-mode"><option value="offline">Offline Fixture</option><option value="native">Native OpenRouter</option><option value="live">Experimental Generative</option></select></label>
             <label>NPC đánh giá<select id="decision-npc"></select></label>
             <label>Round đánh giá<select id="decision-round"></select></label>
             <label id="decision-catalog-field" hidden>Câu hỏi do Engine quản lý<select id="decision-catalog"></select></label>
+            <fieldset id="decision-native-questions" hidden><legend>Câu hỏi cho cùng NPC</legend><div id="decision-native-catalog"></div></fieldset>
             <fieldset id="decision-offline-fields">
             <label>Kiểu quyết định
               <select id="decision-kind">
@@ -198,6 +199,39 @@
 
     <dialog id="decision-config-dialog" aria-labelledby="decision-config-title">
       <h2 id="decision-config-title">Cấu hình Decision Model</h2>
+      <label>Adapter<select id="decision-config-adapter"><option value="native">Native OpenRouter</option><option value="live">Experimental Generative</option></select></label>
+      <form id="decision-native-config-form" hidden>
+        <p class="muted">OpenRouter Decisions Alpha · https://openrouter.ai/api/alpha/decisions</p>
+        <label><input name="enabled" type="checkbox" /> Bật Native OpenRouter</label>
+        <label>Model ID<input name="model" placeholder="typesafe/jev-1.13" required /></label>
+        <label>Provider slug<input name="provider_slug" placeholder="typesafe" required /></label>
+        <label>Model ID trả về được phép<input name="returned_models" placeholder="Mỗi ID cách nhau bằng dấu phẩy" required /></label>
+        <label>Tên provider trả về<input name="returned_provider" placeholder="TypeSafe" required /></label>
+        <label>Thu thập dữ liệu<select name="data_collection"><option value="deny">Deny</option><option value="allow">Allow</option></select></label>
+        <label><input name="route_approved" type="checkbox" /> Cho phép route và chính sách này nhận Character Context</label>
+        <label>Timeout (ms)<input name="timeout_ms" type="number" min="1" max="30000" value="30000" required /></label>
+        <fieldset>
+          <legend>Trần tối đa của profile</legend>
+          <label>Policy<select name="mode"><option value="managed">Managed · request, câu hỏi và byte</option><option value="hard_tokens">Yêu cầu hard-token cap · khóa dispatch</option></select></label>
+          <label>Request<input name="max_dispatches" type="number" min="1" value="1" required /></label>
+          <label>Câu hỏi tổng<input name="total_questions" type="number" min="1" value="3" required /></label>
+          <label>Byte mỗi request<input name="max_body_bytes" type="number" min="1" value="32768" required /></label>
+          <label>Byte tổng<input name="total_body_bytes" type="number" min="1" value="32768" required /></label>
+        </fieldset>
+        <button type="submit" class="primary">Lưu profile native</button>
+      </form>
+      <form id="decision-native-grant-form" hidden>
+        <fieldset>
+          <legend>Cấp hoặc thay thế ngân sách native</legend>
+          <label>Request<input name="max_dispatches" type="number" min="1" required /></label>
+          <label>Câu hỏi tổng<input name="total_questions" type="number" min="1" required /></label>
+          <label>Byte tổng<input name="total_body_bytes" type="number" min="1" required /></label>
+          <div class="composer-actions">
+            <button id="issue-native-grant" type="submit" class="outline" disabled>Cấp ngân sách</button>
+            <button id="revoke-native-grant" type="button" class="outline" disabled>Thu hồi</button>
+          </div>
+        </fieldset>
+      </form>
       <form id="decision-config-form">
         <label><input name="enabled" type="checkbox" /> Bật Live Model</label>
         <label>Provider<select name="provider"><option value="openai-compatible">OpenAI-compatible</option></select></label>

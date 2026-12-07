@@ -155,6 +155,11 @@ def validate_result(raw: str, question: dict) -> dict:
     if not isinstance(raw, str) or len(raw) > 32_768:
         raise ValueError("Invalid Decision response")
     result = json.loads(raw, object_pairs_hook=unique_json_keys, parse_float=Decimal, parse_constant=Decimal)
+    validate_result_fields(result, question)
+    return json.loads(raw)
+
+
+def validate_result_fields(result: dict, question: dict) -> None:
     if not isinstance(result, dict):
         raise ValueError("Expected a Decision object")
     kind = question["kind"]
@@ -179,7 +184,6 @@ def validate_result(raw: str, question: dict) -> dict:
             raise ValueError("Choice mass does not sum to 1 within tolerance")
     else:
         raise ValueError("Unexpected Decision result fields")
-    return json.loads(raw)
 
 
 def decision_projection(session: dict, npc_id: str, round_id: str) -> tuple[dict, dict]:

@@ -181,22 +181,96 @@ class Preview:
     binding: RuntimeBinding
 
 
-class LiveDecisions:
-    def __init__(self, directory: Path, foundation: DecisionFoundation, client: httpx.AsyncClient):
+class DecisionDispatch:
+    snapshot_version: int
+    journal_name = "decision-dispatch"
+
+    def __init__(self, directory: Path, foundation: DecisionFoundation):
         self.foundation = foundation
         self.snapshots = foundation.snapshots
-        self.profiles = DecisionProfileStore(directory)
         self.directory = directory
         self._journal: DecisionJournal | None = None
-        self.counter = LocalExactCounter(directory)
-        self.adapter = LiveDecisionAdapter(client)
-        self.previews: dict[str, Preview] = {}
 
     @property
     def journal(self) -> DecisionJournal:
         if self._journal is None:
-            self._journal = DecisionJournal(self.directory)
+            self._journal = DecisionJournal(self.directory, self.journal_name)
         return self._journal
+
+    def revoke(self, grant_id: str) -> None:
+        with self.journal.transaction() as db:
+            self.journal.revoke(db, grant_id)
+
+    def capture(self, session: str, round_id: str, npc: str) -> tuple[dict, dict]:
+        try:
+            state = self.foundation.engine.get_session(session)
+            projection, trace = decision_projection(state, npc, round_id)
+        except (LocalError, ContextSelectionError):
+            raise DecisionRequestError("Không tìm thấy scope Decision.", 404, "scope_missing") from None
+        selected = next(item for item in state["rounds"] if item["id"] == round_id)
+        head = state["rounds"][-1]
+        trace["round_marker"] = {"state": selected["state"], "event_count": len(selected["events"]),
+                                 "last_event_id": selected["events"][-1]["id"] if selected["events"] else None,
+                                 "session_head_round_id": head["id"]}
+        reject_secrets(projection)
+        return projection, trace
+
+    @staticmethod
+    def projection_hash(projection: dict) -> str:
+        return digest(json_bytes({"projection_version": 1, "projection": projection}))
+
+    def existing(self, session: str, round_id: str, confirmation: DecisionConfirmation) -> dict | None:
+        rows = self.journal.lookup(str(confirmation.confirmation_id), str(confirmation.preview_id))
+        if not rows:
+            return None
+        for row in rows:
+            if row["session_id"] != session or row["round_id"] != round_id:
+                raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
+        if len(rows) != 1 or rows[0]["confirmation_id"] != str(confirmation.confirmation_id) or (
+                rows[0]["preview_id"] != str(confirmation.preview_id)):
+            raise DecisionRequestError("Xác nhận đã được dùng.", 409, "confirmation_conflict")
+        return self.read(session, UUID(rows[0]["id"]))
+
+    def read(self, session: str, decision_id: UUID) -> dict:
+        saved = self.snapshots.read(decision_id)
+        if saved is not None and saved.get("schema_version") != self.snapshot_version:
+            if saved["trace"]["session_id"] != session:
+                raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
+            reject_secrets(saved)
+            return saved
+        rows = self.journal.lookup(decision=str(decision_id))
+        if rows and rows[0]["session_id"] != session:
+            raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
+        if rows and not rows[0]["finished"]:
+            with self.journal.worker() as owns_lock:
+                if owns_lock:
+                    self.journal.reconcile(self.snapshots)
+                elif self.snapshots.read(decision_id) is None:
+                    return {"id": str(decision_id), "status": "pending"}
+        snapshot = self.foundation.read(session, decision_id)
+        reject_secrets(snapshot)
+        return {**snapshot, "stale": self._stale(snapshot)} if snapshot.get("schema_version") == self.snapshot_version else snapshot
+
+    def reconcile(self) -> None:
+        with self.journal.worker() as owns_lock:
+            if owns_lock:
+                self.journal.reconcile(self.snapshots)
+
+    def history(self, session: str, round_id: str, npc: str) -> list[dict]:
+        self.capture(session, round_id, npc)
+        self.reconcile()
+        return self.foundation.list(session, round_id, npc)
+
+
+class LiveDecisions(DecisionDispatch):
+    snapshot_version = 2
+
+    def __init__(self, directory: Path, foundation: DecisionFoundation, client: httpx.AsyncClient):
+        super().__init__(directory, foundation)
+        self.profiles = DecisionProfileStore(directory)
+        self.counter = LocalExactCounter(directory)
+        self.adapter = LiveDecisionAdapter(client)
+        self.previews: dict[str, Preview] = {}
 
     def readiness(self, profile: DecisionProfile | None, grant: dict | None) -> tuple[list[str], RuntimeBinding | None]:
         if profile is None:
@@ -243,28 +317,6 @@ class LiveDecisions:
                 raise DecisionRequestError("Grant vượt policy của profile.", 422, "budget_exceeded")
             return self.journal.issue(db, profile.revision, limits,
                                       str(approval.expected_grant_id) if approval.expected_grant_id else None)
-
-    def revoke(self, grant_id: str) -> None:
-        with self.journal.transaction() as db:
-            self.journal.revoke(db, grant_id)
-
-    def capture(self, session: str, round_id: str, npc: str) -> tuple[dict, dict]:
-        try:
-            state = self.foundation.engine.get_session(session)
-            projection, trace = decision_projection(state, npc, round_id)
-        except (LocalError, ContextSelectionError):
-            raise DecisionRequestError("Không tìm thấy scope Decision.", 404, "scope_missing") from None
-        selected = next(item for item in state["rounds"] if item["id"] == round_id)
-        head = state["rounds"][-1]
-        trace["round_marker"] = {"state": selected["state"], "event_count": len(selected["events"]),
-                                 "last_event_id": selected["events"][-1]["id"] if selected["events"] else None,
-                                 "session_head_round_id": head["id"]}
-        reject_secrets(projection)
-        return projection, trace
-
-    @staticmethod
-    def projection_hash(projection: dict) -> str:
-        return digest(json_bytes({"projection_version": 1, "projection": projection}))
 
     @staticmethod
     def require_count(profile: DecisionProfile, grant: dict, exact: int) -> None:
@@ -314,18 +366,6 @@ class LiveDecisions:
         return {**{key: value for key, value in proof.items() if key != "trace"}, "preview_id": preview_id,
                 "grant": grant, "ready": not issues, "reasons": issues,
                 "runtime_fingerprint": binding.runtime_fingerprint if binding else None}
-
-    def existing(self, session: str, round_id: str, confirmation: DecisionConfirmation) -> dict | None:
-        rows = self.journal.lookup(str(confirmation.confirmation_id), str(confirmation.preview_id))
-        if not rows:
-            return None
-        for row in rows:
-            if row["session_id"] != session or row["round_id"] != round_id:
-                raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
-        if len(rows) != 1 or rows[0]["confirmation_id"] != str(confirmation.confirmation_id) or (
-                rows[0]["preview_id"] != str(confirmation.preview_id)):
-            raise DecisionRequestError("Xác nhận đã được dùng.", 409, "confirmation_conflict")
-        return self.read(session, UUID(rows[0]["id"]))
 
     async def confirm(self, session: str, round_id: str, confirmation: DecisionConfirmation) -> dict:
         existing = self.existing(session, round_id, confirmation)
@@ -399,30 +439,3 @@ class LiveDecisions:
         return (self.projection_hash(projection) != snapshot["projection_fingerprint"] or current != trace
                 or not profile or profile.revision != snapshot["profile_revision"] or question is None
                 or question.model_dump() != snapshot["question"] or snapshot["question_version"] != 1)
-
-    def read(self, session: str, decision_id: UUID) -> dict:
-        saved = self.snapshots.read(decision_id)
-        if saved is not None and saved.get("schema_version") != 2:
-            if saved["trace"]["session_id"] != session:
-                raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
-            reject_secrets(saved)
-            return saved
-        rows = self.journal.lookup(decision=str(decision_id))
-        if rows and rows[0]["session_id"] != session:
-            raise DecisionRequestError("Không tìm thấy đánh giá Decision.", 404, "scope_missing")
-        if rows and not rows[0]["finished"]:
-            with self.journal.worker() as owns_lock:
-                if owns_lock:
-                    self.journal.reconcile(self.snapshots)
-                elif self.snapshots.read(decision_id) is None:
-                    return {"id": str(decision_id), "status": "pending"}
-        snapshot = self.foundation.read(session, decision_id)
-        reject_secrets(snapshot)
-        return {**snapshot, "stale": self._stale(snapshot)} if snapshot.get("schema_version") == 2 else snapshot
-
-    def history(self, session: str, round_id: str, npc: str) -> list[dict]:
-        self.capture(session, round_id, npc)
-        with self.journal.worker() as owns_lock:
-            if owns_lock:
-                self.journal.reconcile(self.snapshots)
-        return self.foundation.list(session, round_id, npc)

@@ -8,6 +8,7 @@ from .decision import DecisionRequestError
 from .decision_journal import DecisionConfirmation, DecisionGrantInput
 from .decision_profile import DecisionProfileEdit
 from .live_decision import QUESTIONS, LiveDecisions, LiveQuestionInput
+from .native_decision import NativeDecisions, NativeGrantInput, NativeProfileEdit, NativeSelection
 
 
 router = APIRouter(prefix="/api")
@@ -20,6 +21,13 @@ def get_live_debug(request: Request, view: Literal["player", "authoritative"] = 
 
 
 LiveDebug = Annotated[LiveDecisions, Depends(get_live_debug)]
+
+
+def get_native_debug(request: Request, _live: LiveDebug) -> NativeDecisions:
+    return request.app.state.native_decisions
+
+
+NativeDebug = Annotated[NativeDecisions, Depends(get_native_debug)]
 
 
 @router.get("/decision-inference")
@@ -61,5 +69,39 @@ async def live_preview(session_id: UUID, round_id: UUID, selection: LiveQuestion
 
 @router.post("/sessions/{session_id}/rounds/{round_id}/live-decisions")
 async def live_confirmation(session_id: UUID, round_id: UUID, confirmation: DecisionConfirmation, service: LiveDebug):
+    result = await service.confirm(str(session_id), str(round_id), confirmation)
+    return JSONResponse(result, status_code=202 if result.get("status") == "pending" else 200)
+
+
+@router.get("/decision-native-inference")
+async def native_configuration(service: NativeDebug):
+    return service.configuration()
+
+
+@router.put("/decision-native-inference")
+async def save_native_configuration(profile: NativeProfileEdit, service: NativeDebug):
+    return service.save_profile(profile)
+
+
+@router.post("/decision-native-grant", status_code=201)
+async def issue_native_grant(grant: NativeGrantInput, service: NativeDebug):
+    return service.issue_grant(grant)
+
+
+@router.delete("/decision-native-grant/{grant_id}", status_code=204, response_class=Response)
+async def revoke_native_grant(grant_id: UUID, service: NativeDebug):
+    service.revoke(str(grant_id))
+    return Response(status_code=204)
+
+
+@router.post("/sessions/{session_id}/rounds/{round_id}/native-decision-preview")
+async def native_preview(session_id: UUID, round_id: UUID, selection: NativeSelection, service: NativeDebug):
+    return service.preview(str(session_id), str(round_id), selection)
+
+
+@router.post("/sessions/{session_id}/rounds/{round_id}/native-decisions")
+async def native_confirmation(
+    session_id: UUID, round_id: UUID, confirmation: DecisionConfirmation, service: NativeDebug,
+):
     result = await service.confirm(str(session_id), str(round_id), confirmation)
     return JSONResponse(result, status_code=202 if result.get("status") == "pending" else 200)

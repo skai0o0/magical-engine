@@ -19,9 +19,10 @@ from .config import ConfigStore, ProviderConfig
 from .contracts import InferenceError
 from .core import GROUP_REGENERATE_UNAVAILABLE, LocalError, Roleplay
 from .decision import DecisionFoundation, DecisionInput, DecisionRequestError, unique_json_keys
-from .decision_routes import LiveDebug, router as decision_router
+from .decision_routes import LiveDebug, NativeDebug, router as decision_router
 from .inference import OpenAICompatible, OpenRouter
 from .live_decision import LiveDecisions
+from .native_decision import NativeDecisions
 from .storage import BaselineStore, DecisionSnapshotStore, SessionStore
 from .visibility import session_view
 
@@ -155,6 +156,7 @@ def create_app(
                 application.state.engine, DecisionSnapshotStore(data_dir / "decision-snapshots"),
             )
             application.state.live_decisions = LiveDecisions(data_dir, application.state.decisions, client)
+            application.state.native_decisions = NativeDecisions(data_dir, application.state.decisions, client)
             yield
 
     app = FastAPI(title="Magical Engine · L3.3.1", lifespan=lifespan)
@@ -291,12 +293,16 @@ def create_app(
         return await decisions.evaluate(str(session_id), str(round_id), input)
 
     @app.get("/api/sessions/{session_id}/rounds/{round_id}/decisions")
-    async def list_decisions(session_id: UUID, round_id: UUID, npc_id: str, live: LiveDebug):
+    async def list_decisions(session_id: UUID, round_id: UUID, npc_id: str, live: LiveDebug, native: NativeDebug):
+        native.reconcile()
         return live.history(str(session_id), str(round_id), npc_id)
 
     @app.get("/api/sessions/{session_id}/decisions/{decision_id}")
-    async def read_decision(session_id: UUID, decision_id: UUID, live: LiveDebug):
-        result = live.read(str(session_id), decision_id)
+    async def read_decision(session_id: UUID, decision_id: UUID, live: LiveDebug, native: NativeDebug):
+        snapshot = native.snapshots.read(decision_id)
+        service = native if (snapshot and snapshot.get("schema_version") == 3
+                             or native.journal.lookup(decision=str(decision_id))) else live
+        result = service.read(str(session_id), decision_id)
         return JSONResponse(result, status_code=202 if result.get("status") == "pending" else 200)
 
     @app.put("/api/sessions/{session_id}/generation-mode")

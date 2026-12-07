@@ -23,8 +23,8 @@ class DecisionConfirmation(StrictModel):
 
 
 class DecisionJournal:
-    def __init__(self, directory: Path):
-        self.path = directory / "decision-dispatch.sqlite"
+    def __init__(self, directory: Path, filename: str = "decision-dispatch"):
+        self.path = directory / f"{filename}.sqlite"
         self.lock_path = directory / "decision-dispatch-lock.sqlite"
         with closing(self.connect()) as db:
             db.executescript("""
@@ -77,9 +77,12 @@ class DecisionJournal:
         limits = json.loads(row["limits"])
         used = dict(db.execute("""
             SELECT COUNT(*) AS max_dispatches, COALESCE(SUM(prompt_tokens),0) AS total_prompt_tokens,
-                   COALESCE(SUM(completion_tokens),0) AS total_completion_tokens
+                   COALESCE(SUM(completion_tokens),0) AS total_completion_tokens,
+                   COALESCE(SUM(json_extract(pending_snapshot, '$.budget.question_count')),0) AS total_questions,
+                   COALESCE(SUM(json_extract(pending_snapshot, '$.budget.request_bytes')),0) AS total_body_bytes
             FROM decision_attempt WHERE grant_id=?
         """, (row["id"],)).fetchone())
+        used = {key: used[key] for key in limits}
         remaining = {key: limits[key] - used[key] for key in limits}
         state = ("revision_mismatch" if revision != row["revision"] else
                  "exhausted" if not all(remaining.values()) else "active")
@@ -120,10 +123,13 @@ class DecisionJournal:
         grant = self.active(db, revision)
         if grant is None or grant["id"] != grant_id or grant["state"] != "active":
             raise DecisionRequestError("Grant không còn hiệu lực.", 409, "grant_unavailable")
-        if self.has_drift(db, snapshot["runtime_fingerprint"]):
-            raise DecisionRequestError("Runtime cần được kiểm chứng lại.", 409, "runtime_drift")
-        if (budget["prompt_exact"] > grant["remaining"]["total_prompt_tokens"]
-                or budget["output_cap"] > grant["remaining"]["total_completion_tokens"]):
+        if snapshot["schema_version"] == 3:
+            reserved = {"total_questions": budget["question_count"], "total_body_bytes": budget["request_bytes"]}
+        else:
+            if self.has_drift(db, snapshot["runtime_fingerprint"]):
+                raise DecisionRequestError("Runtime cần được kiểm chứng lại.", 409, "runtime_drift")
+            reserved = {"total_prompt_tokens": budget["prompt_exact"], "total_completion_tokens": budget["output_cap"]}
+        if any(amount > grant["remaining"][name] for name, amount in reserved.items()):
             raise DecisionRequestError("Không đủ ngân sách Decision.", 409, "budget_exceeded")
         trace = snapshot["trace"]
         db.execute("""
@@ -131,7 +137,8 @@ class DecisionJournal:
                 (id,preview_id,confirmation_id,grant_id,session_id,round_id,prompt_tokens,completion_tokens,pending_snapshot)
             VALUES (?,?,?,?,?,?,?,?,?)
         """, (snapshot["id"], str(confirmation.preview_id), str(confirmation.confirmation_id), grant_id,
-              trace["session_id"], trace["round_id"], budget["prompt_exact"], budget["output_cap"], json_bytes(snapshot)))
+              trace["session_id"], trace["round_id"], reserved.get("total_prompt_tokens", 0), reserved.get("total_completion_tokens", 0),
+              json_bytes(snapshot)))
 
     @staticmethod
     def has_drift(db, runtime_fingerprint: str) -> bool:
@@ -158,5 +165,11 @@ class DecisionJournal:
                 snapshot = json.loads(row["pending_snapshot"])
                 snapshot.update(dispatch_state="outcome_unknown", adapter_calls=None,
                                 error={"code": "dispatch_outcome_unknown", "stage": "dispatch"})
+                if snapshot.get("schema_version") == 3:
+                    snapshot["answers"] = {
+                        question["question_id"]: {"error": "dispatch_outcome_unknown", "result": None,
+                                                  "value_source": None, "native_evidence": None}
+                        for question in snapshot["questions"]
+                    }
                 snapshots.create(snapshot)
             self.finish(row["id"], (snapshot.get("error") or {}).get("code") == "runtime_drift")

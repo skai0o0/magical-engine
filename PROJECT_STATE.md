@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.3.1 — Thiết kế native OpenRouter Decisions · Chờ Technical Advisor review** |
+| Level hiện tại | **L3.3.1 — Native OpenRouter Decisions đã triển khai offline · Chờ Technical Advisor source review** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -21,7 +21,7 @@
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 | L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
 | L3.2 | Technical Advisor nghiệm thu Stage 3 tại `aeddf2a`. Nem duyệt Generative Assessment P+ làm Decision Baseline nghiên cứu và P− làm Reference Research Baseline. Đã đối chiếu 32/32 contract, 32/32 input đúng ngân sách, 16/16 cặp lặp khớp và 190 test offline đạt. [Đặc tả](specs/L3.2-decision-model-research.md) · [Hồ sơ nghiệm thu](acceptance/L3.2-decision-model-research.md#nghiệm-thu-kỹ-thuật-và-baseline-nghiên-cứu) |
-| L3.3.1 | Nem chọn OpenRouter Decisions API làm primary production adapter. Qwen P+ giữ vai trò experimental, không tự động fallback. Helper Qwen Windows đã xác minh offline, smoke đóng tại 0 attempt và 0 grant. Thiết kế native dùng một state/NPC cho nhiều câu hỏi, bảo toàn xác suất và phân phối native, tách estimate khỏi hard cap. Chờ Advisor review trước implementation. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Kiểm thử](acceptance/L3.3.1-live-decision-adapter.md) |
+| L3.3.1 | Nem chọn OpenRouter Decisions API làm primary production adapter. Qwen P+ giữ vai trò experimental, không tự động fallback. Helper Qwen Windows đã xác minh offline, smoke đóng tại 0 attempt và 0 grant. Native adapter dùng một state/NPC cho tối đa ba câu, giữ evidence và lỗi từng câu trong Snapshot v3. Grant managed tách khỏi experimental và chặn yêu cầu hard-token cap. Kiểm thử bằng mock provider; chưa xác minh tương thích route bằng live smoke. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Kiểm thử](acceptance/L3.3.1-live-decision-adapter.md) |
 
 Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên.
 
