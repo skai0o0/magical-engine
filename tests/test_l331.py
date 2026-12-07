@@ -210,6 +210,9 @@ def test_binding_and_budget_prevent_dispatch(tmp_path, prepared, monkeypatch):
     ("invalid", "invalid_response"), ("refusal", "refusal"), ("length", "incomplete_response"),
     ("thinking", "runtime_drift"), ("identity", "runtime_drift"), ("usage", "runtime_drift"),
     ("timeout", "timeout"), ("redirect", "provider_error"),
+    ("top_error", "provider_error"), ("top_refusal", "refusal"), ("error_and_refusal", "provider_error"),
+    ("missing_choices", "invalid_response"), ("malformed_choices", "invalid_response"),
+    ("malformed_json", "invalid_response"),
 ])
 def test_failed_attempt_is_charged_once(tmp_path, prepared, scenario, expected):
     calls = []
@@ -218,6 +221,18 @@ def test_failed_attempt_is_charged_once(tmp_path, prepared, scenario, expected):
         calls.append(request)
         if scenario == "invalid":
             return provider(request, '{"value":2}')
+        if scenario == "top_error":
+            return provider(request, error={"message": "do not save raw error", "code": KEY})
+        if scenario == "top_refusal":
+            return provider(request, refusal="do not save raw error")
+        if scenario == "error_and_refusal":
+            return provider(request, error={}, refusal={"message": KEY})
+        if scenario == "missing_choices":
+            return httpx.Response(200, json={"model": MODEL, "system_fingerprint": "runtime-fixture"})
+        if scenario == "malformed_choices":
+            return provider(request, choices={"0": {"message": {"content": '{"value":0.25}'}}})
+        if scenario == "malformed_json":
+            return httpx.Response(200, content=b'{"choices":')
         if scenario in ("refusal", "length", "thinking"):
             return provider(request, choices=[{"finish_reason": "length" if scenario == "length" else "stop",
                                                "message": {"content": '{"value":0.25}',
@@ -238,6 +253,9 @@ def test_failed_attempt_is_charged_once(tmp_path, prepared, scenario, expected):
         result = client.post(path + "/live-decisions" + DEBUG, json=confirm).json()
         assert result["error"]["code"] == expected and result["result"] is None
         assert "hidden" not in json.dumps(result) and "do not save raw error" not in json.dumps(result)
+        assert KEY not in json.dumps(result)
+        if scenario in ("top_error", "top_refusal", "error_and_refusal", "malformed_choices"):
+            assert result["http_status"] == 200 and result["usage"]["prompt_tokens"] == 450
         assert client.post(path + "/live-decisions" + DEBUG, json=confirm).json() == result
         grant = client.get("/api/decision-grant" + DEBUG).json()
         assert grant["reserved"] == {"max_dispatches": 1, "total_prompt_tokens": 450, "total_completion_tokens": 128}

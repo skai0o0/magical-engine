@@ -119,8 +119,16 @@ class LiveDecisionAdapter:
             if not isinstance(payload, dict):
                 raise ValueError("invalid_response")
             usage = provider_usage(payload)
-            if status != 200:
+            if status != 200 or payload.get("error") is not None:
                 code = "provider_error"
+            elif payload.get("refusal") is not None:
+                code = "refusal"
+            elif (not isinstance(payload.get("choices"), list) or len(payload["choices"]) != 1
+                  or not isinstance(payload["choices"][0], dict)
+                  or not isinstance(payload["choices"][0].get("message"), dict)
+                  or not isinstance(payload.get("model"), str)
+                  or not isinstance(payload.get("system_fingerprint"), str)):
+                code = "invalid_response"
             elif payload.get("model") != profile.model or payload.get("system_fingerprint") != binding.response_fingerprint:
                 code = "runtime_drift"
             elif usage and (usage.get("prompt_tokens", budget["prompt_exact"]) != budget["prompt_exact"]
