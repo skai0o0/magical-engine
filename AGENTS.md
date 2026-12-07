@@ -16,3 +16,14 @@ Chỉ dùng yêu cầu và tài liệu Nem cung cấp trực tiếp cho Magical 
 - Xác định phạm vi và phân biệt yêu cầu bắt buộc với đề xuất kỹ thuật. Nêu điểm chưa rõ có thể ảnh hưởng đến kiến trúc, trình bày đánh đổi giữa các phương án khả thi và chờ phê duyệt theo quy trình của Level. Nêu rõ các giả định.
 - Chỉ tạo đặc tả trong `specs/` và tiêu chí nghiệm thu trong `acceptance/` khi Level tương ứng bắt đầu. Cập nhật hiện trạng và ghi các quyết định kỹ thuật quan trọng sau khi được phê duyệt.
 - Khi báo cáo, nêu thay đổi đã thực hiện, bằng chứng kiểm chứng, giới hạn, vấn đề còn lại và các quyết định tự đưa ra. Chỉ ghi nhận nghiệm thu sau khi Product Owner trực tiếp xác nhận.
+
+## Quy trình Git và bàn giao
+
+GitHub là nguồn tham chiếu chung giữa Product Owner, Advisor, Work và Codex.
+
+- Mỗi đợt công việc hoàn thành có commit riêng và được push lên GitHub. Quy tắc áp dụng cho thiết kế, đặc tả, nghiên cứu, triển khai, sửa lỗi và kiểm thử.
+- Khi đến điểm chờ Product Owner phê duyệt, commit và push toàn bộ kết quả đã hoàn thành trước khi dừng.
+- Giữ commit theo phạm vi của từng đợt công việc. Không gộp nhiều milestone vào cùng một commit.
+- Mỗi lần bàn giao phải báo cáo commit SHA và đường dẫn GitHub để mọi người review cùng một phiên bản.
+- Không force push, sửa lịch sử đã công bố hoặc thay đổi các baseline tag đã được nghiệm thu.
+- Kiểm tra nội dung được đưa vào commit để giữ thông tin xác thực và dữ liệu playtest riêng tư ở máy cục bộ.
