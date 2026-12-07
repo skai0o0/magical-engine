@@ -138,7 +138,7 @@ def create_app(
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.4.1", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.4.2", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -239,6 +239,14 @@ def create_app(
         return get_engine(request).get_generation(
             str(session_id), str(generation_id), authoritative=view == "authoritative",
         )
+
+    @app.get("/api/sessions/{session_id}/rounds/{round_id}/context-preview")
+    async def preview_character_context(
+        request: Request, session_id: UUID, round_id: UUID, speaker_id: str, view: HistoryView = "player",
+    ):
+        if view != "authoritative":
+            raise LocalError("Preview context riêng chỉ khả dụng trong chế độ debug.", 403)
+        return get_engine(request).preview_character_context(str(session_id), str(round_id), speaker_id)
 
     @app.put("/api/sessions/{session_id}/generation-mode")
     async def edit_generation_mode(

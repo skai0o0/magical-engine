@@ -104,6 +104,16 @@
           <summary>Character Card của nhóm</summary>
           <div id="group-cards"></div>
         </details>
+        <details id="context-preview-panel" hidden>
+          <summary>Xem context riêng (debug)</summary>
+          <form id="context-preview-form">
+            <label>NPC xem trước<select id="context-preview-npc"></select></label>
+            <label>Round xem trước<select id="context-preview-round"></select></label>
+            <button type="submit" class="outline" id="context-preview-submit" disabled>Xem trước context</button>
+          </form>
+          <p id="context-preview-empty" class="muted" hidden>Chưa có Round để xem trước.</p>
+          <div id="context-preview-result" aria-live="polite"></div>
+        </details>
         <details id="request-panel">
           <summary>Context đã gửi</summary>
           <p id="request-meta" class="muted">Chưa có lượt inference.</p>

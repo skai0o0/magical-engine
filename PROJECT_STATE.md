@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L2.4.2 — Character Context Isolation · Thiết kế** |
+| Level hiện tại | **L2.4.2 — Character Context Isolation · Chờ Advisor review implementation** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -15,6 +15,6 @@
 | L2.2 | Đã review kỹ thuật và playtest Gemma tại `22026a3`. Nem ghi nhận Batch phân biệt tính cách NPC, thường để mỗi NPC nói một lần và còn ít tương tác trực tiếp giữa NPC. Giữ bản Batch để so sánh. Xem [đặc tả](specs/L2.2-batch-generation.md) và [kết quả kiểm thử](acceptance/L2.2-batch-generation.md) |
 | L2.3 | Thiết kế tại `897c574`, implementation tại `6644ce4`. Nem đã trực tiếp playtest Gemma và nghiệm thu Sequential. Đã lưu baseline nghiên cứu cục bộ cho Round được nghiệm thu. Xem [đặc tả](specs/L2.3-sequential-generation.md) và [kết quả nghiệm thu](acceptance/L2.3-sequential-generation.md) |
 | L2.4.1 | Advisor đã review và chấp nhận implementation tại `21956c1`. 105 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.1-event-visibility.md) và [kết quả kiểm thử](acceptance/L2.4.1-event-visibility.md) |
-| L2.4.2 | [Thiết kế Character Context Isolation](specs/L2.4.2-character-context-isolation.md) và [tiêu chí nghiệm thu](acceptance/L2.4.2-character-context-isolation.md). Triển khai sau khi công bố commit thiết kế riêng |
+| L2.4.2 | Thiết kế tại `6044225`. Đã triển khai assembler lọc theo Observer, Card isolation và preview trong debug. 109 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.2-character-context-isolation.md) và [kết quả kiểm thử](acceptance/L2.4.2-character-context-isolation.md) |
 
-Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ. L2.4.2 chỉ xây assembler và preview. L2.4.3 chưa bắt đầu.
+Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ. L2.4.2 dừng để Advisor review. Inference riêng theo NPC thuộc L2.4.3, chưa bắt đầu.

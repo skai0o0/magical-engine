@@ -79,6 +79,20 @@ interface GenerationSnapshot extends GenerationSummary {
   budget: Budget;
   raw_visible_output: string;
 }
+interface CharacterContextPreview {
+  context: {
+    selected_npc_id: string;
+    sources: SessionContext;
+    public_roster: { character_id: string; name: string }[];
+    protocol: string;
+    history: ObservedRound[];
+    current_round: ObservedRound | null;
+    current_user_input: string | null;
+  };
+  messages: { role: "system" | "user"; content: string }[];
+  budget: { estimated_input: number; bytes_per_token: number; reserved: number | null; window: number | null };
+}
+interface ObservedRound { round_id: string; events: { event_id: string; speaker_id: string; content: string }[] }
 type GroupRequest = { type: "request"; payload: object; context: GroupContextSnapshot; budget: Budget };
 type GroupEventStream =
   | GroupRequest
@@ -169,6 +183,11 @@ const generationMode = get<HTMLSelectElement>("generation-mode");
 const roundSpeaker = get<HTMLSelectElement>("round-speaker");
 const generateSequential = get<HTMLButtonElement>("generate-sequential");
 const closeRound = get<HTMLButtonElement>("close-round");
+const contextPreviewPanel = get<HTMLDetailsElement>("context-preview-panel");
+const contextPreviewForm = get<HTMLFormElement>("context-preview-form");
+const contextPreviewNpc = get<HTMLSelectElement>("context-preview-npc");
+const contextPreviewRound = get<HTMLSelectElement>("context-preview-round");
+const contextPreviewResult = get("context-preview-result");
 
 let worlds: World[] = [];
 let sessions: SessionEntry[] = [];
@@ -189,6 +208,35 @@ function openGroupRound() {
   return session?.mode === "group" ? session.rounds.find(round => round.state === "open") : undefined;
 }
 
+function previewOptions(select: HTMLSelectElement, options: [string, string][], preferred?: string) {
+  if (select.options.length === options.length
+      && options.every(([id, label], index) => select.options[index].value === id && select.options[index].text === label)) {
+    return;
+  }
+  const current = select.value;
+  select.replaceChildren(...options.map(([id, label]) => new Option(label, id)));
+  select.value = options.some(([id]) => id === current) ? current : preferred ?? options[0]?.[0] ?? "";
+}
+
+function syncContextPreview(group: GroupSession | null) {
+  contextPreviewPanel.hidden = !group || !authoritativeHistory;
+  if (!group || !authoritativeHistory) {
+    contextPreviewPanel.open = false;
+    contextPreviewResult.replaceChildren();
+    contextPreviewNpc.replaceChildren();
+    contextPreviewRound.replaceChildren();
+    return;
+  }
+  previewOptions(contextPreviewNpc, group.participants.filter(member => member.character_id !== "player")
+    .map(member => [member.character_id, member.name]));
+  previewOptions(contextPreviewRound, group.rounds.map(round => [round.id, `Round ${round.position + 1}`]),
+    group.rounds.find(round => round.state === "open")?.id ?? group.rounds.at(-1)?.id);
+  contextPreviewNpc.disabled = busy;
+  contextPreviewRound.disabled = busy;
+  get<HTMLButtonElement>("context-preview-submit").disabled = busy || !contextPreviewNpc.value || !contextPreviewRound.value;
+  get("context-preview-empty").hidden = !!contextPreviewRound.value;
+}
+
 function syncControls() {
   for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
     "#context-form button, #context-form textarea, #group-cards textarea, #group-cards button",
@@ -207,6 +255,7 @@ function syncControls() {
   closeSession.disabled = busy;
   const solo = session?.mode === "group" ? null : session;
   const group = session?.mode === "group" ? session : null;
+  syncContextPreview(group);
   const sequential = group?.generation_mode === "sequential";
   const open = sequential ? openGroupRound() : undefined;
   const restricted = !!group?.visibility_restricted;
@@ -571,9 +620,49 @@ function clearInspector() {
   requestMeta.textContent = "Chưa có lượt inference.";
 }
 
+function renderContextPreview(result: CharacterContextPreview) {
+  const { context, messages, budget } = result;
+  const { selected_npc_id, sources, public_roster, protocol, history, current_round, current_user_input } = context;
+  const selected = public_roster.find(member => member.character_id === selected_npc_id);
+  const format = new Intl.NumberFormat("vi-VN");
+  const factor = new Intl.NumberFormat("vi-VN", { maximumSignificantDigits: 17 });
+  const json = (value: unknown) => JSON.stringify(value, null, 2);
+  const layers = [
+    ["Character Card riêng", sources.character_card],
+    ["Danh tính công khai", json(public_roster)],
+    ["Group System Prompt", sources.system_prompt],
+    ["Character Context Protocol", protocol],
+    ["User Persona", sources.user_persona],
+    ["World Context", sources.world_context],
+    ["Scenario", sources.scenario],
+    ["Event History đã lọc", json(history)],
+    ["Projection Round hiện tại", current_round ? json(current_round) : "Round này không có Event được quan sát."],
+    ["Current User Input", current_user_input ?? "NPC không quan sát được Player Event của Round này."],
+    ["Messages hoàn chỉnh", json(messages)],
+  ];
+  const configured = budget.window !== null && budget.reserved !== null;
+  const allowance = configured
+    ? ` · Dự phòng ${format.format(budget.reserved!)} token · Context window ${format.format(budget.window!)} token`
+    : " · Chưa có cấu hình giới hạn hoặc dự phòng.";
+  contextPreviewResult.replaceChildren(
+    element("p", `NPC được chọn · ${selected?.name ?? selected_npc_id} (${selected_npc_id})`, "muted"),
+    element("p", `Ước lượng input ${format.format(budget.estimated_input)} token · ${factor.format(budget.bytes_per_token)} byte/token${allowance}`, "muted"),
+    ...layers.map(([label, text]) => {
+      const detail = element("details", "", "context-layer");
+      const content = element("pre", text || "Trống.");
+      content.tabIndex = 0;
+      detail.append(element("summary", label), content);
+      return detail;
+    }),
+  );
+}
+
 function displaySession(next: Session | null, authoritative = false) {
   session = next;
   authoritativeHistory = next?.mode === "group" && authoritative;
+  contextPreviewResult.replaceChildren();
+  contextPreviewNpc.replaceChildren();
+  contextPreviewRound.replaceChildren();
   localStorage.setItem("magical-engine.session", next?.id ?? "");
   const group = next?.mode === "group" ? next : null;
   const solo = next?.mode === "group" ? null : next;
@@ -810,12 +899,29 @@ async function renderBaselines() {
 worldSelect.onchange = renderNpcs;
 get<HTMLInputElement>("authoritative-history").onchange = event => {
   const authoritative = (event.currentTarget as HTMLInputElement).checked;
+  if (!authoritative) contextPreviewResult.replaceChildren();
   void withBusy(async () => {
     if (session?.mode !== "group") return;
     session = await api<GroupSession>(historyPath(sessionPath(), authoritative));
     authoritativeHistory = authoritative;
     clearInspector();
     renderHistory();
+  });
+};
+contextPreviewNpc.onchange = contextPreviewRound.onchange = () => {
+  contextPreviewResult.replaceChildren();
+  syncControls();
+};
+contextPreviewForm.onsubmit = event => {
+  event.preventDefault();
+  const speakerId = contextPreviewNpc.value;
+  const roundId = contextPreviewRound.value;
+  if (session?.mode !== "group" || !authoritativeHistory || !speakerId || !roundId) return;
+  void withBusy(async () => {
+    contextPreviewResult.replaceChildren();
+    const query = new URLSearchParams({ speaker_id: speakerId, view: "authoritative" });
+    const result = await api<CharacterContextPreview>(`${sessionPath()}/rounds/${encodeURIComponent(roundId)}/context-preview?${query}`);
+    renderContextPreview(result);
   });
 };
 npcSelect.onchange = renderNpcSummary;

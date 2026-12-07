@@ -7,8 +7,8 @@ from uuid import uuid4
 
 from . import __version__
 from .batch import BatchOutputError, assemble_group, assemble_sequential, parse_batch
-from .config import ConfigStore
-from .context import assemble, estimate_input, world_layers
+from .config import ConfigStore, ProviderConfig
+from .context import ContextSelectionError, assemble, assemble_isolated, estimate_input, world_layers
 from .contracts import InferenceError, InferenceProvider
 from .storage import BaselineStore, RoundConflict, SessionStore
 from .visibility import has_restricted_events
@@ -151,6 +151,29 @@ class Roleplay:
         if generation is None:
             raise LocalError("Không tìm thấy Generation trong phiên.", 404)
         return generation
+
+    def preview_character_context(self, session_id: str, round_id: str, npc_id: str) -> dict:
+        session = self.get_session(session_id)
+        if session.get("mode") != "group":
+            raise LocalError("Xem trước context riêng chỉ hỗ trợ phiên nhóm.", 404)
+        try:
+            context, messages = assemble_isolated(session, npc_id, round_id)
+        except ContextSelectionError as error:
+            raise LocalError(str(error), 404) from None
+        self.check_secrets(context)
+        self.check_secrets(messages)
+        try:
+            config = self.config.load()
+        except (OSError, ValueError):
+            raise LocalError("Cấu hình inference cục bộ không hợp lệ.", 500) from None
+        factor = config.bytes_per_token if config else ProviderConfig.model_fields["bytes_per_token"].default
+        estimate = estimate_input(messages, factor)
+        budget = {
+            "estimated_input": estimate, "bytes_per_token": factor,
+            "reserved": config.reserved_tokens if config else None,
+            "window": config.context_window if config else None,
+        }
+        return {"context": context, "messages": messages, "budget": budget}
 
     def set_generation_mode(self, session_id: str, mode: str) -> dict:
         self.check_idle(session_id)

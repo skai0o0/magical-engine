@@ -64,3 +64,11 @@ Giữ cả Batch và Sequential để so sánh sau nghiệm thu. Trong tình hu�
 Lưu Observer trong bảng quan hệ `group_event_observers`, với composite FK ràng buộc Event và người quan sát cùng thuộc một Session. Trigger tạo Observer cho speaker và bảo vệ quan hệ này khi Event còn tồn tại. Event và mọi Observer được ghi cùng transaction. Migration gán toàn bộ thành viên cho Event cũ đúng một lần và giữ nguyên snapshot cũ.
 
 Player view lọc từ Authoritative History. Giao diện debug cho phép kiểm tra lịch sử đầy đủ và Observer. Phiên có Event hạn chế visibility bị chặn trước dispatch cho tới khi có Context Isolation. Event công khai giữ nguyên cách ghép payload của L2.3.
+
+## D-010 · Projection context riêng của NPC
+
+**Trạng thái:** Đã triển khai theo phạm vi Nem yêu cầu, thiết kế tại `6044225`.
+
+Mỗi projection dùng Card riêng của NPC được chọn, roster công khai gồm ID và tên hiển thị, cùng Group System Prompt, User Persona, World Context và Scenario. Bốn nguồn sau được tạm coi là chung trong playtest. Lịch sử lọc bằng Observer, bỏ Round không có Event được phép thấy và giữ ID nguồn, speaker cùng nội dung nguyên văn ở các Event còn lại.
+
+Messages gồm một `system` chứa nguồn văn bản và một `user` vận chuyển dữ liệu JSON. `speaker_id` trong JSON chỉ người thực sự phát biểu. Player Event chỉ có mặt nếu NPC quan sát được. Projection phục vụ preview có ngân sách ước lượng trong debug. Luồng inference hiện tại giữ nguyên và vẫn chặn phiên có Event riêng tư.
