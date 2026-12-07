@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.2 — Decision Model Research · Chờ Technical Advisor review thiết kế** |
+| Level hiện tại | **L3.2 — Stage 1 · Đã xác minh runtime offline, chờ Technical Advisor review** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -20,9 +20,9 @@
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 | L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
-| L3.2 | Đã khảo sát khả thi cho generative, logit-based và dedicated model. Thiết kế benchmark gồm tám fixture, phép so sánh Group System Prompt và ngân sách theo đợt. Runtime inference phía sau gateway còn cần xác nhận. Dừng chờ Advisor review và Nem duyệt ngân sách. [Đặc tả](specs/L3.2-decision-model-research.md) · [Fixture và tiêu chí nghiệm thu](acceptance/L3.2-decision-model-research.md) |
+| L3.2 | Advisor chấp nhận thiết kế tại `f0973a1`. Stage 1 xác định backend Colab là llama.cpp `1579b02`, đối chiếu GGUF, template và ba token ứng viên offline. Chưa xác minh response capability qua gateway. Dừng chờ Advisor review và Nem duyệt quyền truy cập/ngân sách. [Đặc tả](specs/L3.2-decision-model-research.md) · [Kết quả Stage 1](acceptance/L3.2-decision-model-research.md) |
 
-Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. Giai đoạn thiết kế L3.2 dùng 0 lượt inference.
+Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. Stage 1 dùng 0 lượt inference.
 
 ## Roadmap đề xuất L3 — Decision & Character Agency
 
