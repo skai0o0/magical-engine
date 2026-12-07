@@ -1,9 +1,11 @@
+import asyncio
 import json
 
 import httpx
 import pytest
 
 from capability import CapabilityError, decision_from_scores, inspect_chat_response, single_token_candidates
+from live_probe import TRIALS, ProbeRun, body_hash, chat_trial, native_evidence, visible_json
 
 
 NOUL = {"kind": "noul"}
@@ -55,8 +57,11 @@ def test_noul_endpoint_and_score_ordinal_mapping():
     ({"content": '{"value":0.5}'}, "stop", {"completion_tokens_details": {}, "reasoning_tokens": 0},
      {"result": {"value": 0.5}, "value_source": "model_assigned_score", "usage": {"reasoning_tokens": 0}}),
     ({"content": '{"value":2}'}, "stop", None, {"error": "invalid_response"}),
+    ({"content": '{"value":2}'}, "stop", {"prompt_tokens": 17}, {"error": "invalid_response", "usage": {"prompt_tokens": 17}}),
     ({"content": '{"value":0.5}'}, "length", None, {"error": "incomplete_response"}),
-    ({"content": '{"value":0.5}', "refusal": "declined"}, "stop", None, {"error": "incomplete_response"}),
+    ({"content": '{"value":0.5}', "refusal": "declined"}, "stop", None, {"error": "refusal"}),
+    ({"tool_calls": [{"function": {"arguments": "discard"}}]}, "tool_calls", {"completion_tokens": 7},
+     {"error": "unexpected_tool_call", "usage": {"completion_tokens": 7}}),
 ])
 def test_chat_result_validates_completion_and_reports_only_allowed_fields(message, finish, usage, expected):
     payload = {"choices": [{"message": message, "finish_reason": finish}], "usage": usage}
@@ -83,3 +88,82 @@ def test_transport_error_and_timeout_are_not_retried(exception, expected):
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         assert inspect_chat_response(lambda: client.post("http://probe.invalid"), NOUL) == expected
     assert len(attempts) == 1
+
+
+def test_native_token_limit_still_yields_evidence_at_verified_position():
+    ids = {"wait": 3, "open": 6, "ask": 9}
+    output = {
+        "tokens_predicted": 1, "tokens_evaluated": 68, "tokens": [3], "content": " A", "stop_type": "limit",
+        "completion_probabilities": [{"id": 3, "top_logprobs": [
+            {"id": 3, "logprob": -1.0}, {"id": 6, "logprob": -2.0}, {"id": 9, "logprob": -3.0},
+        ]}],
+    }
+    result = native_evidence(httpx.Response(200, json=output), ids, False)
+    assert result["stop_type"] == "limit"
+    assert result["score_stage"] == "before_sampling"
+    assert result["missing_candidate_ids"] == []
+    assert len(result["result"]["distribution"]) == 3
+    output["completion_probabilities"][0]["top_logprobs"].pop()
+    result = native_evidence(httpx.Response(200, json=output), ids, False)
+    assert result["missing_candidate_ids"] == [9] and result["error"] == "incomplete_candidates"
+    output["tokens_predicted"] = 2
+    assert native_evidence(httpx.Response(200, json=output), ids, False)["error"] == "unverified_next_token_position"
+
+
+def test_visible_telemetry_omits_thinking_and_unexpected_text():
+    assert visible_json('{"value":0.5}', {"value"}) == '{"value":0.5}'
+    assert visible_json('<think>thought</think>{"value":0.5}', {"value"}) is None
+    assert visible_json('{"value":"secret reasoning"}', {"value"}) is None
+
+
+def test_malformed_provider_body_is_invalid_without_retaining_body():
+    request = httpx.Request("POST", "https://probe.invalid")
+    response = httpx.Response(200, content=b'{"choices":', request=request)
+    assert inspect_chat_response(lambda: response, NOUL) == {"error": "invalid_response"}
+
+
+@pytest.mark.parametrize("proof_matches", [True, False])
+def test_chat_only_gateway_checks_exact_body_and_skips_native(tmp_path, proof_matches):
+    model = "fixture/model"
+    fixtures = {
+        "score": '{"level_id":"medium"}',
+        "noul": '{"value":0.5}',
+        "choice": '{"distribution":[{"id":"wait","value":0.5},{"id":"open","value":0.25},{"id":"ask","value":0.25}]}',
+    }
+    proof = {
+        "model": model, "build": "fixture", "template_sha256": "fixture", "backend_alias": "model",
+        "gateway_mode": "verified_qwen_chat_only", "chat_prompts": {
+            name: {"tokens": 40, "body_sha256": body_hash(chat_trial(model, name, ask, contract))}
+            for name, ask, _, contract in TRIALS
+        },
+    }
+    if not proof_matches:
+        proof["chat_prompts"]["score"]["body_sha256"] = "wrong"
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": model}]})
+        body = json.loads(request.content)
+        return httpx.Response(200, json={"model": model, "choices": [{
+            "message": {"content": fixtures[body["response_format"]["json_schema"]["name"]]},
+            "finish_reason": "stop",
+        }], "usage": {"prompt_tokens": 40, "completion_tokens": 8}})
+
+    run = ProbeRun(proof, tmp_path / "report.json")
+
+    async def evaluate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), base_url="https://probe.invalid") as client:
+            await run.run(client)
+
+    if not proof_matches:
+        with pytest.raises(CapabilityError, match="exact_prompt_proof_missing_or_mismatch"):
+            asyncio.run(evaluate())
+        assert requests == [("GET", "/v1/models")]
+        assert run.evidence["http_inference_requests"] == 0
+    else:
+        asyncio.run(evaluate())
+        assert requests == [("GET", "/v1/models")] + [("POST", "/v1/chat/completions")] * 3
+        assert run.evidence["native_probe"] == "not_exposed_by_current_gateway"
+        assert all("result" in probe for probe in run.evidence["probes"])

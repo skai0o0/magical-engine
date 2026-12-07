@@ -12,8 +12,9 @@
 #include <vector>
 
 int main(int argc, char ** argv) {
-    if (argc != 2) {
-        std::cerr << "usage: token_boundary MODEL.gguf\n";
+    const bool count_chat = argc == 3 && std::string(argv[2]) == "--count-chat";
+    if (argc != 2 && !count_chat) {
+        std::cerr << "usage: token_boundary MODEL.gguf [--count-chat]\n";
         return 2;
     }
     llama_backend_init();
@@ -29,6 +30,23 @@ int main(int argc, char ** argv) {
         const auto * vocab = llama_model_get_vocab(model.get());
         const auto templates = common_chat_templates_init(model.get(), "");
         common_chat_templates_inputs input;
+        if (count_chat) {
+            std::string request_json;
+            std::getline(std::cin, request_json);
+            const auto requests = common_json::parse(request_json);
+            for (const auto & item : requests) {
+                const auto & body = item.at("body");
+                input.messages = common_chat_msgs_parse_oaicompat(body.at("messages"));
+                input.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+                input.enable_thinking = false;
+                input.chat_template_kwargs = {{"enable_thinking", "false"}, {"preserve_thinking", "false"}};
+                input.json_schema = body.at("response_format").at("json_schema").at("schema").dump();
+                const common_chat_session chat(templates.get(), vocab, input);
+                const auto tokens = common_tokenize(vocab, chat.prompt().str(), true, true);
+                std::cout << item.at("name").get<std::string>() << " " << tokens.size() << "\n";
+            }
+            return 0;
+        }
         common_chat_msg instruction;
         instruction.role = "system";
         instruction.content = "Đánh giá NPC từ dữ liệu khả kiến. Chọn một nhãn.";
@@ -50,6 +68,11 @@ int main(int argc, char ** argv) {
         std::cout << "generation prompt (thinking on): " << std::quoted(thinking.generation_prompt) << '\n';
         std::cout << "generation prompt (thinking off): " << std::quoted(direct.generation_prompt) << '\n';
         std::cout << "prefix tokens: " << prefix_ids.size() << ", first token: " << prefix_ids.at(0) << '\n';
+        std::cout << "prefix token ids:";
+        for (const auto token : prefix_ids) {
+            std::cout << " " << token;
+        }
+        std::cout << '\n';
         std::set<llama_token> candidate_ids;
         for (const std::string suffix : {" A", " B", " C"}) {
             auto ids = tokenize(prefix + suffix);

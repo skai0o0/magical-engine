@@ -61,28 +61,7 @@ def decision_from_scores(question: dict, candidates: Mapping[str, int], scores: 
     return validate_result(json.dumps(result, allow_nan=False), question)
 
 
-def inspect_chat_response(attempt: Callable[[], httpx.Response], question: dict) -> dict:
-    """Examine one response or a transport error. Use a mock attempt in this stage."""
-    try:
-        response = attempt()
-        response.raise_for_status()
-    except (TimeoutError, httpx.TimeoutException):
-        return {"error": "timeout"}
-    except httpx.HTTPStatusError as error:
-        return {"error": "provider_error", "http_status": error.response.status_code}
-    except httpx.RequestError:
-        return {"error": "transport_error"}
-
-    try:
-        payload = response.json()
-        choice, = payload["choices"]
-        message = choice["message"]
-        raw = message["content"]
-        if choice["finish_reason"] != "stop" or message.get("refusal"):
-            return {"error": "incomplete_response"}
-        result = validate_result(raw, question)
-    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
-        return {"error": "invalid_response"}
+def safe_usage(payload: dict) -> dict | None:
     usage = payload.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     details = usage.get("completion_tokens_details")
@@ -93,5 +72,47 @@ def inspect_chat_response(attempt: Callable[[], httpx.Response], question: dict)
         reasoning = usage.get("reasoning_tokens")
     if type(reasoning) is int and reasoning >= 0:
         counts["reasoning_tokens"] = reasoning
+    return counts or None
+
+
+def inspect_chat_response(attempt: Callable[[], httpx.Response], question: dict) -> dict:
+    """Validate one response and retain only contract data and usage."""
+    try:
+        response = attempt()
+        response.raise_for_status()
+    except (TimeoutError, httpx.TimeoutException):
+        return {"error": "timeout"}
+    except httpx.HTTPStatusError as error:
+        try:
+            payload = error.response.json()
+        except ValueError:
+            payload = None
+        result = {"error": "provider_error", "http_status": error.response.status_code}
+        if isinstance(payload, dict) and (usage := safe_usage(payload)) is not None:
+            result["usage"] = usage
+        return result
+    except httpx.RequestError:
+        return {"error": "transport_error"}
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return {"error": "invalid_response"}
+    if not isinstance(payload, dict):
+        return {"error": "invalid_response"}
+    usage = safe_usage(payload)
+    evidence = {"usage": usage} if usage is not None else {}
+    try:
+        choice, = payload["choices"]
+        message = choice["message"]
+        if message.get("refusal"):
+            return {**evidence, "error": "refusal"}
+        if message.get("tool_calls") or message.get("function_call"):
+            return {**evidence, "error": "unexpected_tool_call"}
+        if choice["finish_reason"] != "stop":
+            return {**evidence, "error": "incomplete_response"}
+        result = validate_result(message["content"], question)
+    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
+        return {**evidence, "error": "invalid_response"}
     return {"result": result, "value_source": "ordinal" if question["kind"] == "score" else "model_assigned_score",
-            "usage": counts or None}
+            "usage": usage}
