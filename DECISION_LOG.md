@@ -67,8 +67,10 @@ Player view lọc từ Authoritative History. Giao diện debug cho phép kiểm
 
 ## D-010 · Projection context riêng của NPC
 
-**Trạng thái:** Đã triển khai theo phạm vi Nem yêu cầu, thiết kế tại `6044225`.
+**Trạng thái:** Technical Advisor và Muse AI đã nghiệm thu kỹ thuật implementation tại `0ccf544`. Thiết kế tại `6044225`.
 
 Mỗi projection dùng Card riêng của NPC được chọn, roster công khai gồm ID và tên hiển thị, cùng Group System Prompt, User Persona, World Context và Scenario. Bốn nguồn sau được tạm coi là chung trong playtest. Lịch sử lọc bằng Observer, bỏ Round không có Event được phép thấy và giữ ID nguồn, speaker cùng nội dung nguyên văn ở các Event còn lại.
 
 Messages gồm một `system` chứa nguồn văn bản và một `user` vận chuyển dữ liệu JSON. `speaker_id` trong JSON chỉ người thực sự phát biểu. Player Event chỉ có mặt nếu NPC quan sát được. Projection phục vụ preview có ngân sách ước lượng trong debug. Luồng inference hiện tại giữ nguyên và vẫn chặn phiên có Event riêng tư.
+
+Giữ yêu cầu Python 3.12+. `storage.py` hoãn đánh giá annotation để tránh xung đột tên với `SessionStore.list()`. 109 ca hồi quy đạt trên 3.12.10 và 3.14.10. [Báo cáo QA L2.4.2](acceptance/L2.4.2-character-context-isolation.md)
