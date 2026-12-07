@@ -15,7 +15,7 @@ Chỉ dùng yêu cầu và tài liệu Nem cung cấp trực tiếp cho Magical 
 - Đọc [hiện trạng dự án](PROJECT_STATE.md) và [nguyên tắc kiến trúc](ARCHITECTURE_PRINCIPLES.md) trước khi triển khai.
 - Xác định phạm vi và phân biệt yêu cầu bắt buộc với đề xuất kỹ thuật. Nêu điểm chưa rõ có thể ảnh hưởng đến kiến trúc, trình bày đánh đổi giữa các phương án khả thi và chờ phê duyệt theo quy trình của Level. Nêu rõ các giả định.
 - Chỉ tạo đặc tả trong `specs/` và tiêu chí nghiệm thu trong `acceptance/` khi Level tương ứng bắt đầu. Cập nhật hiện trạng và ghi các quyết định kỹ thuật quan trọng sau khi được phê duyệt.
-- Khi báo cáo, nêu thay đổi đã thực hiện, bằng chứng kiểm chứng, giới hạn, vấn đề còn lại và các quyết định tự đưa ra. Chỉ ghi nhận nghiệm thu sau khi Product Owner trực tiếp xác nhận.
+- Khi báo cáo, nêu thay đổi đã thực hiện, bằng chứng kiểm chứng, giới hạn, vấn đề còn lại và các quyết định tự đưa ra. Ghi riêng nghiệm thu kỹ thuật từ Advisor và QA độc lập. Chỉ ghi nhận Product Owner nghiệm thu chất lượng nhập vai khi Product Owner trực tiếp xác nhận.
 
 ## Quy trình Git và bàn giao
 
@@ -27,3 +27,10 @@ GitHub là nguồn tham chiếu chung giữa Product Owner, Advisor, Work và Co
 - Mỗi lần bàn giao phải báo cáo commit SHA và đường dẫn GitHub để mọi người review cùng một phiên bản.
 - Không force push, sửa lịch sử đã công bố hoặc thay đổi các baseline tag đã được nghiệm thu.
 - Kiểm tra nội dung được đưa vào commit để giữ thông tin xác thực và dữ liệu playtest riêng tư ở máy cục bộ.
+
+### Bàn giao WebUI cho Muse AI
+
+1. Build frontend từ checkout của commit sẽ review bằng `npm run build` trong `frontend/`.
+2. Dừng backend cũ và khởi động lại từ checkout đó. Xác minh đúng tiến trình đang lắng nghe trên cổng QA.
+3. Kiểm tra runtime tại URL Muse sẽ dùng. Đối chiếu frontend assets do trang thực tế tải với bản build và API contract đang phục vụ qua OpenAPI. Ghi SHA, URL và dấu hiệu đã kiểm tra khi bàn giao.
+4. Chạy smoke test luồng liên quan với mock provider trước khi chuyển QA. Nếu runtime lệch commit, đồng bộ và xác minh lại trước khi dùng kết quả QA để đánh giá source.

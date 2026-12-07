@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L2.4.3 — Perception-aware Generation · Chờ Technical Advisor review và Muse AI kiểm thử WebUI** |
+| Level hiện tại | **L2.4 — Perception & Context Isolation · Đã nghiệm thu kỹ thuật** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -16,6 +16,10 @@
 | L2.3 | Thiết kế tại `897c574`, implementation tại `6644ce4`. Nem đã trực tiếp playtest Gemma và nghiệm thu Sequential. Đã lưu baseline nghiên cứu cục bộ cho Round được nghiệm thu. Xem [đặc tả](specs/L2.3-sequential-generation.md) và [kết quả nghiệm thu](acceptance/L2.3-sequential-generation.md) |
 | L2.4.1 | Advisor đã review và chấp nhận implementation tại `21956c1`. 105 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.1-event-visibility.md) và [kết quả kiểm thử](acceptance/L2.4.1-event-visibility.md) |
 | L2.4.2 | Technical Advisor và Muse AI nghiệm thu tại `0ccf544`. Muse báo 38/38 WebUI, 92/92 kiểm tra bổ sung và 109/109 hồi quy đạt. Commit `ee38ab0` sửa lỗi import và xác minh trên Python 3.12 và 3.14. Xem [đặc tả](specs/L2.4.2-character-context-isolation.md) và [báo cáo QA](acceptance/L2.4.2-character-context-isolation.md) |
-| L2.4.3 | Thiết kế tại `f395b0f`. Đã triển khai Isolated Sequential, gán Observer qua WebUI và bảo vệ payload, Event và snapshot ở Player View. 116 ca Pytest đạt trên Python 3.12.10 và 3.14.10. Build frontend và Chromium với mock provider đạt. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [kết quả kiểm thử](acceptance/L2.4.3-perception-aware-generation.md) |
+| L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
 
-Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ.
+Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ. L2.4 dừng sau nghiệm thu kỹ thuật và chờ yêu cầu L2.5. Trạng thái nghiệm thu chất lượng nhập vai L2.4 của Nem còn chờ xác nhận.
+
+## Backlog
+
+- **Combobox automation:** Muse ghi nhận vấn đề khi thao tác combobox tự động. Smoke Chromium hiện tại thao tác được các bộ chọn chế độ, NPC và Round. Cần thu lại bước tái hiện và trạng thái combobox tại thời điểm lỗi.

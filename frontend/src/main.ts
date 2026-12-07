@@ -281,7 +281,7 @@ function syncControls() {
   get("sequential-controls").hidden = !open;
   const roundStatus = get("round-status");
   roundStatus.hidden = !sequential;
-  roundStatus.textContent = open ? `Round ${open.position + 1} đang mở · ${open.api_calls} lần gọi API`
+  roundStatus.textContent = open ? `Round ${open.position + 1} đang mở · ${open.api_calls} lần gọi API (toàn Round)`
     : "Chưa có Round mở.";
   get("send-message").hidden = !!open;
   send.textContent = sequential ? "Mở Round" : "Gửi lượt";
@@ -531,8 +531,11 @@ function renderGroupHistory(group: GroupSession) {
       }
       const state = round.state === "open" ? "Đang mở" : "Đã đóng";
       const totalsText = usageText(totals, reporterCounts, generations.length);
+      const generationScope = authoritativeHistory
+        ? `Tất cả ${generations.length} Generation đã lưu`
+        : `${generations.length} Generation người chơi quan sát được`;
       section.append(element("p",
-        `${state} · ${round.api_calls} lần gọi API · Tổng latency đã lưu: ${latency} ms · ${totalsText}`,
+        `${state} · ${round.api_calls} lần gọi API (toàn Round) · ${generationScope} · Tổng latency: ${latency} ms · ${totalsText}`,
         "round-metrics muted"));
     }
     for (const event of round.events) {

@@ -77,8 +77,12 @@ Giữ yêu cầu Python 3.12+. `storage.py` hoãn đánh giá annotation để t
 
 ## D-011 · Sequential dùng context cách ly
 
-**Trạng thái:** Thiết kế công bố tại `f395b0f`. Implementation đã kiểm thử offline, chờ Technical Advisor review và Muse AI kiểm thử WebUI.
+**Trạng thái:** Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm test sau khi runtime được đồng bộ. Đây là nghiệm thu kỹ thuật. Trạng thái nghiệm thu chất lượng nhập vai của Nem còn chờ xác nhận.
 
 Lưu `context_mode` trên Group Session với mặc định `full`. Chỉ Sequential được chọn `isolated`. Một Round mở khóa cả hai lựa chọn. Khi Isolated Sequential dispatch, cùng assembler và protocol phục vụ preview và inference. Observer đầu ra được kiểm tra trước dispatch và lưu cùng Event, link Observer và snapshot trong transaction hiện có.
 
 Ngay cả khi Player quan sát NPC Event, snapshot cách ly vẫn chỉ đọc được trong debug vì context đầu vào có thể chứa Card riêng và Event Player chưa quan sát. NDJSON Player View chỉ báo mode ở request, lọc Round ở done và trả `generation: null` cho Event đầu ra bị ẩn. Lịch sử đang hiển thị và inspector được xóa ngay khi rời debug trước khi tải projection của Player. [Đặc tả L2.4.3](specs/L2.4.3-perception-aware-generation.md)
+
+Số lần gọi API áp dụng cho toàn Round. Tổng token và latency trong Player View chỉ cộng các Generation mà Player quan sát được. Debug View cộng toàn bộ Generation đã lưu. Engine dùng Observer đã chọn để ghi NPC Event. Payload hiện chưa cho model biết tập Observer dự kiến của Event đầu ra.
+
+Hai lần QA trước đó thất bại khi runtime đang phục vụ phiên bản lệch với source được review. Sau khi Nem khởi động lại đúng phiên bản, Muse chạy lại cả bốn nhóm kiểm thử và đều đạt. Quy trình bàn giao yêu cầu build frontend, khởi động lại backend, kiểm tra runtime đang phục vụ rồi chạy smoke test trước khi chuyển QA. [Quy trình bàn giao](AGENTS.md) · [Nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md)
