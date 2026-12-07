@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L2.4 — Perception & Context Isolation · Đã nghiệm thu kỹ thuật** |
+| Level hiện tại | **L2.5 — Comparison & Golden Baseline · Chuẩn bị so sánh** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -17,8 +17,9 @@
 | L2.4.1 | Advisor đã review và chấp nhận implementation tại `21956c1`. 105 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.1-event-visibility.md) và [kết quả kiểm thử](acceptance/L2.4.1-event-visibility.md) |
 | L2.4.2 | Technical Advisor và Muse AI nghiệm thu tại `0ccf544`. Muse báo 38/38 WebUI, 92/92 kiểm tra bổ sung và 109/109 hồi quy đạt. Commit `ee38ab0` sửa lỗi import và xác minh trên Python 3.12 và 3.14. Xem [đặc tả](specs/L2.4.2-character-context-isolation.md) và [báo cáo QA](acceptance/L2.4.2-character-context-isolation.md) |
 | L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
+| L2.5 | Đã chuẩn bị [thiết kế và test script](specs/L2.5-comparison-golden-baseline.md) cùng [tiêu chí và mẫu báo cáo](acceptance/L2.5-comparison-golden-baseline.md). Hồi quy 116/116, build, smoke Chromium và xuất snapshot qua API mock đạt. Chờ Nem duyệt ngân sách trước khi Muse chạy so sánh live |
 
-Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ. L2.4 dừng sau nghiệm thu kỹ thuật và chờ yêu cầu L2.5. Trạng thái nghiệm thu chất lượng nhập vai L2.4 của Nem còn chờ xác nhận.
+Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3 được lưu cục bộ. Trạng thái nghiệm thu chất lượng nhập vai L2.4 của Nem còn chờ xác nhận.
 
 ## Backlog
 
