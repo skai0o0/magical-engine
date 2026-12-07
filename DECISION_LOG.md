@@ -51,6 +51,8 @@ Mỗi lượt group dùng một request Chat Completions với JSON prompt-only 
 
 ## D-008 · Sequential với Round mở và NPC do người chơi chọn
 
-**Trạng thái:** Triển khai theo phạm vi Nem yêu cầu, thiết kế công bố tại `897c574`.
+**Trạng thái:** Nem đã playtest bằng Gemma và nghiệm thu implementation tại `6644ce4`. Thiết kế công bố tại `897c574`.
 
 Phiên nhóm lưu chế độ Batch hoặc Sequential. Sequential mở Round bằng một Player Event, sau đó mỗi lần người chơi chọn NPC gọi đúng một request và lưu một snapshot cùng một NPC Event khi thành công. Context giữ roster đầy đủ, history trước Round, input và các Micro-turn đã commit trong Round mở. Engine dùng speaker đã chọn để gán event, còn model trả lời bằng văn bản thuần. Khóa phiên chia sẻ với Batch. SQLite lưu trạng thái Round và số lần dispatch để mở lại sau restart. Token và latency của Round cộng từ các snapshot thành công đã lưu. Prompt, Card và payload Batch được bảo toàn để phục vụ so sánh.
+
+Giữ cả Batch và Sequential để so sánh sau nghiệm thu. Trong tình huống Nem thử, NPC giữ tính cách riêng, phản ứng với các NPC đã nói trước và có văn phong, biểu cảm tự nhiên hơn Batch. Ba Generation Snapshot và Event History của Round được lưu thành baseline nghiên cứu cục bộ riêng, giữ nguyên Golden Baseline L1. [Kết quả nghiệm thu L2.3](acceptance/L2.3-sequential-generation.md)
