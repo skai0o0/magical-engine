@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.2 — Đã nghiệm thu nghiên cứu · Chờ review thiết kế live adapter** |
+| Level hiện tại | **L3.3.1 — Live Decision Adapter · Thiết kế chờ Technical Advisor review** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -21,6 +21,7 @@
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 | L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
 | L3.2 | Technical Advisor nghiệm thu Stage 3 tại `aeddf2a`. Nem duyệt Generative Assessment P+ làm Decision Baseline nghiên cứu và P− làm Reference Research Baseline. Đã đối chiếu 32/32 contract, 32/32 input đúng ngân sách, 16/16 cặp lặp khớp và 190 test offline đạt. [Đặc tả](specs/L3.2-decision-model-research.md) · [Hồ sơ nghiệm thu](acceptance/L3.2-decision-model-research.md#nghiệm-thu-kỹ-thuật-và-baseline-nghiên-cứu) |
+| L3.3.1 | Nem yêu cầu bắt đầu L3.3 và tách Live Decision Adapter khỏi Autonomous Speaker Selection. Thiết kế đề xuất Decision profile độc lập, ba câu hỏi Engine quản lý, Inspector có preview/xác nhận và exact token gate với journal bền vững. Chờ Technical Advisor review trước implementation. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Tiêu chí nghiệm thu](acceptance/L3.3.1-live-decision-adapter.md) |
 
 Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên.
 
@@ -28,7 +29,7 @@ Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-iso
 
 1. **L3.1 — Decision Foundation.** Thiết kế contract, trách nhiệm module, isolation và cách kiểm chứng.
 2. **L3.2 — Decision Model Research.** So sánh phương án model bằng dữ liệu thực nghiệm được duyệt. Kiểm chứng ảnh hưởng của Roleplay System Prompt lên chất lượng đánh giá định lượng và giữ chỉ dẫn Decision tách khỏi dữ liệu nhập vai.
-3. **L3.3 — Autonomous Speaker Selection.** Nghiên cứu tiêu chí chọn speaker và ranh giới scheduler.
+3. **L3.3 — Autonomous Speaker Selection.** L3.3.1 thiết kế Live Decision Adapter và đánh giá thủ công. L3.3.2 dành cho chọn speaker tự động và ranh giới Scheduler.
 4. **L3.4 — Character Intent.** Xác định cách biểu diễn ý định NPC và quan hệ với roleplay.
 5. **L3.5 — Autonomous Roleplay Loop.** Nghiên cứu điều phối vòng lặp có ngân sách và điều kiện dừng.
 
