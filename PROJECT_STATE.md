@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L2.5 — Comparison & Golden Baseline · Chờ Nem nghiệm thu Level 2** |
+| Level hiện tại | **Level 2 đã nghiệm thu và đóng băng · Chờ đặc tả L3** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -17,9 +17,10 @@
 | L2.4.1 | Advisor đã review và chấp nhận implementation tại `21956c1`. 105 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.1-event-visibility.md) và [kết quả kiểm thử](acceptance/L2.4.1-event-visibility.md) |
 | L2.4.2 | Technical Advisor và Muse AI nghiệm thu tại `0ccf544`. Muse báo 38/38 WebUI, 92/92 kiểm tra bổ sung và 109/109 hồi quy đạt. Commit `ee38ab0` sửa lỗi import và xác minh trên Python 3.12 và 3.14. Xem [đặc tả](specs/L2.4.2-character-context-isolation.md) và [báo cáo QA](acceptance/L2.4.2-character-context-isolation.md) |
 | L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
-| L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Đã đối chiếu số liệu, đo UTF-8 và lưu ba baseline nghiên cứu cục bộ. Advisor đề xuất Isolated Sequential làm Primary cho L3. Chờ Nem nghiệm thu Level 2 và quyết định Golden Baseline. [Kết quả so sánh](acceptance/L2.5-comparison-golden-baseline.md) |
+| L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
+| Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 
-Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 được lưu cục bộ. Trạng thái nghiệm thu chất lượng nhập vai của Nem còn chờ xác nhận.
+Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. Chờ đặc tả L3 từ Nem và Technical Advisor.
 
 ## Backlog
 

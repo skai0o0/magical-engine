@@ -89,10 +89,16 @@ Hai lần QA trước đó thất bại khi runtime đang phục vụ phiên b�
 
 ## D-012 · Baseline nghiên cứu từ so sánh L2.5
 
-**Trạng thái:** Đề xuất Technical Advisor, chờ Nem nghiệm thu Level 2 và quyết định Golden Baseline.
+**Trạng thái:** Kết quả so sánh đã được Nem phê duyệt khi nghiệm thu Level 2. Quyết định Golden Baseline được ghi ở D-013.
 
 Trong bài thử của Muse AI, Sequential có chất lượng tương tác tốt hơn Batch. Full-context Sequential và Isolated Sequential có chất lượng tương đương trong phạm vi quan sát. Isolated Sequential được đề xuất làm **Primary Baseline** cho L3. Full-context Sequential giữ vai trò **Reference Baseline**. Batch giữ vai trò **Experimental Baseline**, gồm lượt Round 2 lỗi JSON do Muse báo. Với mẫu nhỏ, các quan sát này chỉ áp dụng cho bài thử.
 
 Context Isolation giảm byte Card trong bài thử, nhưng prompt tokens của cả Session tăng từ 10.091 lên 11.468. Lịch sử khác nhau giữa hai lần sinh và projection cách ly thêm metadata, gồm UUID. So sánh này không bảo đảm Context Isolation giảm prompt tokens. Giữ nguyên implementation trong L2.5 và ghi các chủ đề theo dõi vào backlog.
 
-Ba baseline nghiên cứu cục bộ lưu Authoritative Event History và 13 snapshot thành công. Số liệu của lượt Batch lỗi còn thiếu raw output, usage, latency và finish reason. Golden Baseline L2 chỉ được xác lập sau quyết định của Nem. [Bảng đối chiếu và phương pháp đo](acceptance/L2.5-comparison-golden-baseline.md)
+Ba baseline nghiên cứu cục bộ lưu Authoritative Event History và 13 snapshot thành công. Số liệu của lượt Batch lỗi còn thiếu raw output, usage, latency và finish reason. [Bảng đối chiếu và phương pháp đo](acceptance/L2.5-comparison-golden-baseline.md)
+
+## D-013 · Nghiệm thu và đóng băng Level 2
+
+Product Owner Nem chính thức phê duyệt kết quả L2.5 và chọn Session C · Isolated Sequential làm Primary Golden Baseline cho Level 2. Bản chính thức lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`, giữ nguyên 6 Generation Snapshot và Authoritative History của cả hai Round. Bản này ghi nguồn và SHA-256 của baseline nghiên cứu được dùng để đối chiếu.
+
+Giữ Session B · Full-context Sequential làm Reference Baseline và Session A · Batch làm Experimental Baseline, gồm báo cáo lượt Batch lỗi. Golden Baseline L1 và các baseline nghiên cứu giữ nguyên. Đóng băng source bằng annotated tag `l2-baseline`. Chờ đặc tả L3 từ Nem và Technical Advisor. [Nghiệm thu L2.5](acceptance/L2.5-comparison-golden-baseline.md)
