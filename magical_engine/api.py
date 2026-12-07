@@ -4,13 +4,14 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -30,6 +31,28 @@ class Input(BaseModel):
 class NewSession(Input):
     world_id: str
     npc_id: str
+
+
+class NewGroupSession(Input):
+    mode: Literal["group"]
+    world_id: str
+    npc_ids: list[str]
+
+
+def session_mode(value) -> str:
+    if isinstance(value, NewGroupSession) or (isinstance(value, dict) and value.get("mode") == "group"):
+        return "group"
+    return "solo"
+
+
+SessionInput = Annotated[
+    Annotated[NewSession, Tag("solo")] | Annotated[NewGroupSession, Tag("group")],
+    Discriminator(session_mode),
+]
+
+
+class CardEdit(Input):
+    card: str = Field(min_length=1)
 
 
 class ContextEdit(Input):
@@ -66,6 +89,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         world = json.loads((ROOT / "data" / "campus.json").read_text(encoding="utf-8"))
+        group_setup = json.loads((ROOT / "data" / "campus_group.json").read_text(encoding="utf-8"))
         system_prompt = (ROOT / "data" / "system_prompt.txt").read_text(encoding="utf-8")
         # HTTP log lines contain complete endpoint URLs. Never log outbound requests.
         logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -75,10 +99,11 @@ def create_app(
                 world, system_prompt, SessionStore(data_dir / "sessions.sqlite3"),
                 BaselineStore(data_dir / "baselines"), ConfigStore(data_dir / "inference.json"),
                 {"openai-compatible": OpenAICompatible(client), "openrouter": OpenRouter(client)},
+                group_setup,
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L1", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.1", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -96,11 +121,17 @@ def create_app(
         return JSONResponse({"detail": str(error)}, error.status)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_input(_request: Request, error: RequestValidationError):
+    async def invalid_input(request: Request, error: RequestValidationError):
         # Keep offending values and Pydantic input out of the response and logs.
-        fields = sorted({".".join(str(part) for part in item["loc"][1:] if isinstance(part, str))
-                         for item in error.errors() if item["type"] != "extra_forbidden"})
-        labels = ", ".join(field for field in fields if field)
+        fields = set()
+        for item in error.errors():
+            if item["type"] == "extra_forbidden":
+                continue
+            path = item["loc"][1:]
+            if request.url.path == "/api/sessions" and path and path[0] in ("solo", "group"):
+                path = path[1:]
+            fields.add(".".join(part for part in path if isinstance(part, str)))
+        labels = ", ".join(sorted(fields - {""}))
         detail = "Dữ liệu không hợp lệ" + (f" ({labels})." if labels else ".")
         return JSONResponse({"detail": detail}, 422)
 
@@ -139,15 +170,18 @@ def create_app(
 
     @app.get("/api/sessions")
     async def list_sessions(request: Request):
-        return get_engine(request).sessions.list()
+        return get_engine(request).list_sessions()
 
     @app.get("/api/context-defaults")
     async def context_defaults(request: Request):
         return {"system_prompt": get_engine(request).default_system_prompt}
 
     @app.post("/api/sessions", status_code=201)
-    async def new_session(request: Request, input: NewSession):
-        return get_engine(request).create_session(input.world_id, input.npc_id)
+    async def new_session(request: Request, input: SessionInput):
+        engine = get_engine(request)
+        if isinstance(input, NewGroupSession):
+            return engine.create_group(input.world_id, input.npc_ids)
+        return engine.create_session(input.world_id, input.npc_id)
 
     @app.get("/api/sessions/{session_id}")
     async def read_session(request: Request, session_id: UUID):
@@ -157,9 +191,14 @@ def create_app(
     async def edit_context(request: Request, session_id: UUID, input: ContextEdit):
         return get_engine(request).save_context(str(session_id), input.model_dump(exclude_none=True))
 
+    @app.put("/api/sessions/{session_id}/characters/{character_id}/card")
+    async def edit_card(request: Request, session_id: UUID, character_id: str, input: CardEdit):
+        return get_engine(request).save_group_card(str(session_id), character_id, input.card)
+
     @app.post("/api/sessions/{session_id}/turns", response_class=StreamingResponse)
     async def send_turn(request: Request, session_id: UUID, input: TurnInput):
         engine = get_engine(request)
+        engine.check_inference_mode(str(session_id))
         regenerate = str(input.regenerate_id) if input.regenerate_id else None
 
         async def stream() -> AsyncIterator[str]:

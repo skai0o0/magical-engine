@@ -33,6 +33,16 @@ body { margin: 0; min-width: 320px; }
 .conversation { min-width: 0; background: var(--panel); display: flex; flex-direction: column; }
 .thread-header, .composer, .history, .pending-turn { padding: 1rem clamp(1rem, 3vw, 2.5rem); }
 .thread-header { padding-top: 1.55rem; border-bottom: 1px solid var(--line); }
+.thread-heading { display: flex; justify-content: space-between; align-items: start; gap: .75rem; }
+.thread-heading button { flex-shrink: 0; }
+#group-roster { margin-top: .8rem; }
+#group-roster h2, #group-characters legend { font-size: .85rem; }
+#participants { display: flex; flex-wrap: wrap; gap: .35rem .9rem; list-style: none; padding: 0; margin: 0; }
+#group-characters { border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: .45rem .6rem .65rem; }
+#group-npc-options, .event-round { display: grid; gap: .55rem; }
+.event-round { border-top: 1px solid var(--line); padding-top: .7rem; }
+.event-round h2 { font-size: .84rem; color: var(--muted); }
+#group-inference-note:not([hidden]) { margin-bottom: .65rem; }
 .history { flex: 1; display: flex; flex-direction: column; gap: 1.25rem; }
 .composer { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); }
 .composer-actions, .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; margin-top: .55rem; }

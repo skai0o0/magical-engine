@@ -17,8 +17,16 @@
           <h2>Phiên mới</h2>
           <div class="field"><label for="world">Thế giới</label><select id="world" required></select></div>
           <p id="world-summary" class="muted"></p>
-          <div class="field"><label for="npc">Nhân vật</label><select id="npc" required></select></div>
+          <div class="field">
+            <label for="session-mode">Chế độ phiên</label>
+            <select id="session-mode"><option value="solo">Một NPC (1-1)</option><option value="group">Nhiều NPC</option></select>
+          </div>
+          <div id="solo-character" class="field"><label for="npc">Nhân vật</label><select id="npc" required></select></div>
           <p id="npc-summary" class="muted"></p>
+          <fieldset id="group-characters" hidden>
+            <legend>Chọn ít nhất hai NPC</legend>
+            <div id="group-npc-options"></div>
+          </fieldset>
           <button type="submit" class="primary">Tạo phiên</button>
         </form>
         <section class="saved">
@@ -29,8 +37,15 @@
 
       <section class="conversation" aria-label="Hội thoại">
         <header class="thread-header">
-          <h1 id="thread-title">Playtest nhập vai</h1>
+          <div class="thread-heading">
+            <h1 id="thread-title">Playtest nhập vai</h1>
+            <button id="close-session" type="button" class="outline" hidden>Đóng phiên</button>
+          </div>
           <p id="thread-subtitle" class="muted">Chọn một nhân vật để bắt đầu.</p>
+          <div id="group-roster" hidden>
+            <h2>Nhân vật tham gia</h2>
+            <ul id="participants"></ul>
+          </div>
         </header>
         <div id="history" class="history">
           <p class="muted">Hội thoại của phiên sẽ hiện ở đây.</p>
@@ -38,9 +53,12 @@
         <div id="pending-turn" class="pending-turn" hidden></div>
         <div class="composer">
           <p id="status" role="status" aria-live="polite" class="status"></p>
+          <p id="group-inference-note" class="muted" hidden>Phiên nhóm sẽ hỗ trợ generation từ L2.2.</p>
           <form id="send-message">
-            <label for="message">Lượt của bạn</label>
-            <textarea id="message" rows="3" required placeholder="Nhân vật của bạn nói hoặc làm gì?"></textarea>
+            <div id="message-field">
+              <label for="message">Lượt của bạn</label>
+              <textarea id="message" rows="3" required placeholder="Nhân vật của bạn nói hoặc làm gì?"></textarea>
+            </div>
             <div class="composer-actions">
               <button id="regenerate" type="button" class="outline" disabled>Tạo lại phản hồi</button>
               <button id="send" type="submit" class="primary" disabled>Gửi lượt</button>
@@ -55,13 +73,17 @@
           <form id="context-form" hidden>
             <label>System Prompt<textarea id="system-prompt" rows="9" spellcheck="false"></textarea></label>
             <button id="reset-system-prompt" type="button" class="outline">Khôi phục prompt mặc định</button>
-            <label>Character Card<textarea id="character-card" rows="8" required></textarea></label>
+            <label id="solo-card">Character Card<textarea id="character-card" rows="8" required></textarea></label>
             <label>User Persona<textarea id="user-persona" rows="5" required></textarea></label>
             <label>World Context<textarea id="world-context" rows="6"></textarea></label>
             <label>Scenario<textarea id="scenario" rows="6"></textarea></label>
             <button type="submit" class="outline">Lưu và áp dụng cho phiên</button>
           </form>
           <p id="context-empty" class="muted">Tạo hoặc mở một phiên để chỉnh dữ liệu.</p>
+        </details>
+        <details id="group-card-panel" hidden>
+          <summary>Character Card của nhóm</summary>
+          <div id="group-cards"></div>
         </details>
         <details id="request-panel">
           <summary>Context đã gửi</summary>

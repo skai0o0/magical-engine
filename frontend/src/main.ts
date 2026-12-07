@@ -2,10 +2,12 @@ import "./style.css";
 
 interface Npc { id: string; name: string; summary: string }
 interface World { id: string; name: string; summary: string; npcs: Npc[] }
-interface SessionEntry { id: string; world_id: string; npc_id: string; created_at: string }
-interface SessionContext {
-  system_prompt: string; character_card: string; user_persona: string; world_context: string; scenario: string;
-}
+interface SessionIdentity { id: string; world_id: string; created_at: string }
+interface SoloEntry extends SessionIdentity { mode?: never; npc_id: string }
+interface GroupEntry extends SessionIdentity { mode: "group"; npc_count: number }
+type SessionEntry = SoloEntry | GroupEntry;
+interface SharedContext { system_prompt: string; user_persona: string; world_context: string; scenario: string }
+interface SessionContext extends SharedContext { character_card: string }
 interface ContextSnapshot {
   sources: Omit<SessionContext, "scenario"> & { scenario?: string };
   history: { role: string; content: string }[];
@@ -29,7 +31,16 @@ interface Turn extends ContextSnapshot {
   request: object;
   budget: Budget;
 }
-interface Session extends SessionEntry { context: SessionContext; turns: Turn[] }
+interface SoloSession extends SoloEntry { context: SessionContext; turns: Turn[] }
+interface Participant { character_id: string; name: string; card: string | null }
+interface GroupEvent { id: string; sequence: number; speaker_id: string; content: string; generation_id: string | null }
+interface GroupSession extends SessionIdentity {
+  mode: "group";
+  context: SharedContext;
+  participants: Participant[];
+  rounds: { id: string; position: number; events: GroupEvent[] }[];
+}
+type Session = SoloSession | GroupSession;
 interface Baseline { id: string; npc_id: string; comment: string; approved_at: string }
 interface Config {
   settings: Record<string, string | number | boolean | null> | null;
@@ -81,7 +92,10 @@ async function api<T>(path: string, method = "GET", body?: object): Promise<T> {
 
 const worldSelect = get<HTMLSelectElement>("world");
 const npcSelect = get<HTMLSelectElement>("npc");
+const sessionMode = get<HTMLSelectElement>("session-mode");
+const groupNpcOptions = get("group-npc-options");
 const sessionForm = get<HTMLFormElement>("new-session");
+const closeSession = get<HTMLButtonElement>("close-session");
 const history = get("history");
 const status = get("status");
 const send = get<HTMLButtonElement>("send");
@@ -118,26 +132,49 @@ function npcFor(world: string, npc: string) { return worldFor(world)?.npcs.find(
 function sessionPath() { return `/api/sessions/${session?.id}`; }
 
 function syncControls() {
-  contextForm.querySelectorAll("button, textarea").forEach(control => {
-    (control as HTMLButtonElement | HTMLTextAreaElement).disabled = busy;
-  });
-  for (const control of sessionForm.querySelectorAll("button, select")) {
-    (control as HTMLButtonElement | HTMLSelectElement).disabled = busy || worlds.length === 0;
+  for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
+    "#context-form button, #context-form textarea, #group-cards textarea, #group-cards button",
+  )) {
+    control.disabled = busy;
   }
+  characterCard.disabled = busy || session?.mode === "group";
+  for (const control of sessionForm.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("button, select, input")) {
+    control.disabled = busy || worlds.length === 0;
+  }
+  npcSelect.disabled ||= sessionMode.value === "group";
   for (const control of document.querySelectorAll<HTMLButtonElement>(".session-button, .approve")) {
     control.disabled = busy;
   }
   get<HTMLButtonElement>("open-config").disabled = busy;
-  send.disabled = busy || !session || !config.settings;
-  regenerate.disabled = send.disabled || !session?.turns.length;
-  message.disabled = busy || !session;
+  closeSession.disabled = busy;
+  const solo = session?.mode === "group" ? null : session;
+  send.disabled = busy || !solo || !config.settings;
+  regenerate.disabled = send.disabled || !solo?.turns.length;
+  message.disabled = busy || !solo;
 }
 
 function renderNpcs() {
   const world = worldFor(worldSelect.value);
   get("world-summary").textContent = world?.summary ?? "";
-  npcSelect.replaceChildren(...(world?.npcs ?? []).map(npc => new Option(npc.name, npc.id)));
+  const npcs = world?.npcs ?? [];
+  npcSelect.replaceChildren(...npcs.map(npc => new Option(npc.name, npc.id)));
+  groupNpcOptions.replaceChildren(...npcs.map(npc => {
+    const label = element("label", "", "check");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.value = npc.id;
+    label.append(checkbox, document.createTextNode(npc.name));
+    return label;
+  }));
   renderNpcSummary();
+}
+
+function renderSessionMode() {
+  const group = sessionMode.value === "group";
+  get("solo-character").hidden = group;
+  get("npc-summary").hidden = group;
+  get("group-characters").hidden = !group;
+  syncControls();
 }
 
 function renderNpcSummary() {
@@ -149,7 +186,8 @@ function renderSessions() {
   list.replaceChildren();
   if (!sessions.length) list.append(element("p", "Chưa có phiên.", "muted"));
   for (const item of sessions) {
-    const name = npcFor(item.world_id, item.npc_id)?.name ?? item.npc_id;
+    const name = item.mode === "group" ? `Phiên nhóm · ${item.npc_count} NPC`
+      : npcFor(item.world_id, item.npc_id)?.name ?? item.npc_id;
     const button = element("button", name, "session-button");
     button.type = "button";
     button.setAttribute("aria-current", String(item.id === session?.id));
@@ -233,12 +271,17 @@ function textMessage(author: string, text: string, className = "") {
 
 function renderHistory() {
   history.replaceChildren();
-  const npcName = session && (npcFor(session.world_id, session.npc_id)?.name ?? session.npc_id);
+  const npcName = session && (session.mode === "group" ? "Phiên nhóm"
+    : npcFor(session.world_id, session.npc_id)?.name ?? session.npc_id);
   get("thread-title").textContent = npcName || "Playtest nhập vai";
   get("thread-subtitle").textContent = session
     ? worldFor(session.world_id)?.name ?? "" : "Chọn một nhân vật để bắt đầu.";
   if (!session) {
     history.append(element("p", "Hội thoại của phiên sẽ hiện ở đây.", "muted"));
+    return;
+  }
+  if (session.mode === "group") {
+    renderGroupHistory(session);
     return;
   }
   if (!session.turns.length) {
@@ -270,27 +313,95 @@ function renderHistory() {
   }
 }
 
-function displaySession(next: Session) {
+function renderGroupHistory(group: GroupSession) {
+  if (group.context.scenario) history.append(element("p", group.context.scenario, "opening muted"));
+  if (!group.rounds.length) history.append(element("p", "Chưa có sự kiện trong phiên.", "muted"));
+  const names = new Map(group.participants.map(member => [member.character_id, member.name]));
+  for (const round of group.rounds) {
+    const section = element("section", "", "event-round");
+    section.append(element("h2", `Round ${round.position + 1}`));
+    for (const event of round.events) {
+      section.append(textMessage(
+        names.get(event.speaker_id) ?? event.speaker_id,
+        event.content,
+        event.speaker_id === "player" ? "user" : "",
+      ));
+    }
+    history.append(section);
+  }
+}
+
+function renderParticipants(group: GroupSession | null) {
+  get("group-roster").hidden = !group;
+  get("group-card-panel").hidden = !group;
+  const roster = get("participants");
+  const cards = get("group-cards");
+  roster.replaceChildren();
+  cards.replaceChildren();
+  for (const member of group?.participants ?? []) {
+    const player = member.character_id === "player";
+    roster.append(element("li", player ? `${member.name} (người chơi)` : member.name, "muted"));
+    if (!group || member.card === null) continue;
+    const details = element("details");
+    const label = element("label", "Character Card");
+    const editor = element("textarea");
+    editor.rows = 8;
+    editor.required = true;
+    editor.value = member.card;
+    label.append(editor);
+    const form = element("form");
+    const save = element("button", "Lưu Character Card", "outline");
+    save.type = "submit";
+    form.append(label, save);
+    details.append(element("summary", member.name), form);
+    form.onsubmit = event => {
+      event.preventDefault();
+      void withBusy(async () => {
+        if (session?.mode !== "group" || session.id !== group.id) return;
+        const current = session.participants.find(item => item.character_id === member.character_id);
+        if (!current || current.card === null) return;
+        const card = editedField(editor, current.card);
+        if (card !== current.card) {
+          const path = `${sessionPath()}/characters/${encodeURIComponent(member.character_id)}/card`;
+          const saved = await api<{ card: string }>(path, "PUT", { card });
+          current.card = saved.card;
+        }
+        showStatus(status, `Đã lưu Character Card của ${member.name}.`);
+      });
+    };
+    cards.append(details);
+  }
+}
+
+function displaySession(next: Session | null) {
   session = next;
-  localStorage.setItem("magical-engine.session", next.id);
-  contextForm.hidden = false;
-  get("context-empty").hidden = true;
-  systemPrompt.value = next.context.system_prompt;
-  characterCard.value = next.context.character_card;
-  userPersona.value = next.context.user_persona;
-  worldContext.value = next.context.world_context;
-  scenario.value = next.context.scenario;
+  localStorage.setItem("magical-engine.session", next?.id ?? "");
+  const group = next?.mode === "group" ? next : null;
+  const solo = next?.mode === "group" ? null : next;
+  contextForm.hidden = !next;
+  closeSession.hidden = !next;
+  get("context-empty").hidden = !!next;
+  get("solo-card").hidden = !!group;
+  get("request-panel").hidden = !!group;
+  get("group-inference-note").hidden = !group;
+  get("message-field").hidden = !!group;
+  systemPrompt.value = next?.context.system_prompt ?? "";
+  characterCard.value = solo?.context.character_card ?? "";
+  userPersona.value = next?.context.user_persona ?? "";
+  worldContext.value = next?.context.world_context ?? "";
+  scenario.value = next?.context.scenario ?? "";
   requestJson.hidden = true;
   requestLayers.replaceChildren();
   requestBody.textContent = "";
   requestMeta.textContent = "Chưa có lượt inference.";
-  const last = next.turns.at(-1);
+  const last = solo?.turns.at(-1);
   if (last) inspect(last.request, last.budget, last, last);
   message.value = "";
+  renderParticipants(group);
   renderHistory();
   renderSessions();
   syncControls();
-  showStatus(status, config.settings ? "" : "Hãy lưu cấu hình inference trước khi gửi.");
+  showStatus(status, solo && !config.settings ? "Hãy lưu cấu hình inference trước khi gửi." : "");
 }
 
 async function withBusy(action: () => Promise<void>) {
@@ -311,24 +422,27 @@ async function openSession(id: string) {
   await withBusy(async () => displaySession(await api<Session>(`/api/sessions/${id}`)));
 }
 
-function contextFields(previous: SessionContext): SessionContext {
+function editedField(field: HTMLTextAreaElement, original: string) {
   // Textareas normalize line endings. Keep the original value for unedited sources.
-  const edited = (field: HTMLTextAreaElement, original: string) =>
-    field.value === original.replace(/\r\n?/g, "\n") ? original : field.value;
+  return field.value === original.replace(/\r\n?/g, "\n") ? original : field.value;
+}
+
+function contextFields(previous: SharedContext): SharedContext {
   return {
-    system_prompt: edited(systemPrompt, previous.system_prompt),
-    character_card: edited(characterCard, previous.character_card),
-    user_persona: edited(userPersona, previous.user_persona),
-    world_context: edited(worldContext, previous.world_context),
-    scenario: edited(scenario, previous.scenario),
+    system_prompt: editedField(systemPrompt, previous.system_prompt),
+    user_persona: editedField(userPersona, previous.user_persona),
+    world_context: editedField(worldContext, previous.world_context),
+    scenario: editedField(scenario, previous.scenario),
   };
 }
 
 async function saveContextIfChanged() {
   if (!session) return;
   const previous = session.context;
-  const edits = contextFields(previous);
-  if ((Object.keys(edits) as (keyof SessionContext)[]).some(key => edits[key] !== previous[key])) {
+  const shared = contextFields(previous);
+  const edits = session.mode === "group" ? shared
+    : { ...shared, character_card: editedField(characterCard, session.context.character_card) };
+  if (Object.entries(edits).some(([key, value]) => value !== previous[key as keyof SharedContext])) {
     session = await api<Session>(sessionPath() + "/context", "PUT", edits);
   }
 }
@@ -358,7 +472,7 @@ async function streamTurn(body: object, onEvent: (event: TurnEvent) => void) {
 
 async function runTurn(isRegenerate: boolean) {
   await withBusy(async () => {
-    if (!session) return;
+    if (!session || session.mode === "group") return;
     const last = session.turns.at(-1);
     const text = message.value;
     if (isRegenerate && !last) return;
@@ -436,13 +550,22 @@ async function renderBaselines() {
 
 worldSelect.onchange = renderNpcs;
 npcSelect.onchange = renderNpcSummary;
+sessionMode.onchange = renderSessionMode;
+closeSession.onclick = () => displaySession(null);
 sessionForm.onsubmit = event => {
   event.preventDefault();
   void withBusy(async () => {
-    const created = await api<Session>("/api/sessions", "POST", {
-      world_id: worldSelect.value, npc_id: npcSelect.value,
-    });
-    sessions.unshift(created);
+    const world_id = worldSelect.value;
+    const npc_ids = Array.from(groupNpcOptions.querySelectorAll<HTMLInputElement>("input:checked"), input => input.value);
+    const group = sessionMode.value === "group";
+    if (group && npc_ids.length < 2) throw new Error("Chọn ít nhất hai NPC cho phiên nhóm.");
+    const created = await api<Session>("/api/sessions", "POST", group
+      ? { world_id, mode: "group", npc_ids }
+      : { world_id, npc_id: npcSelect.value });
+    sessions.unshift(created.mode === "group" ? {
+      id: created.id, world_id: created.world_id, created_at: created.created_at,
+      mode: created.mode, npc_count: created.participants.length - 1,
+    } : created);
     displaySession(created);
   });
 };
@@ -451,7 +574,8 @@ contextForm.onsubmit = event => {
   void withBusy(async () => {
     await saveContextIfChanged();
     renderHistory();
-    showStatus(status, "Đã lưu dữ liệu cho lượt mới trong phiên.");
+    showStatus(status, session?.mode === "group" ? "Đã lưu dữ liệu chung của phiên nhóm."
+      : "Đã lưu dữ liệu cho lượt mới trong phiên.");
   });
 };
 get<HTMLButtonElement>("reset-system-prompt").onclick = () => {
@@ -553,9 +677,10 @@ async function initialize() {
     config = loadedConfig;
     worldSelect.replaceChildren(...worlds.map(world => new Option(world.name, world.id)));
     renderNpcs();
+    renderSessionMode();
     renderSessions();
     const remembered = localStorage.getItem("magical-engine.session");
-    const chosen = sessions.find(item => item.id === remembered) ?? sessions[0];
+    const chosen = remembered === "" ? undefined : sessions.find(item => item.id === remembered) ?? sessions[0];
     if (chosen) displaySession(await api<Session>(`/api/sessions/${chosen.id}`));
     await renderBaselines();
   });

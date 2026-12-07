@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 def encode(value: dict) -> str:
@@ -17,6 +17,7 @@ class SessionStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript("""
+                BEGIN;
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
                     world_id TEXT NOT NULL,
@@ -31,6 +32,50 @@ class SessionStore:
                     snapshot TEXT NOT NULL,
                     UNIQUE(session_id, position)
                 );
+                CREATE TABLE IF NOT EXISTS group_sessions (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    world_id TEXT NOT NULL,
+                    context TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS group_participants (
+                    session_id TEXT NOT NULL REFERENCES group_sessions(id),
+                    character_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    card TEXT,
+                    PRIMARY KEY(session_id, character_id),
+                    CHECK (
+                        (character_id = 'player' AND card IS NULL) OR
+                        (character_id <> 'player' AND card IS NOT NULL)
+                    )
+                );
+                CREATE TABLE IF NOT EXISTS group_rounds (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    session_id TEXT NOT NULL REFERENCES group_sessions(id),
+                    position INTEGER NOT NULL CHECK (typeof(position) = 'integer' AND position >= 0),
+                    opening_sequence INTEGER NOT NULL DEFAULT 0 CHECK (opening_sequence = 0),
+                    UNIQUE(session_id, id),
+                    UNIQUE(session_id, position),
+                    FOREIGN KEY (id, opening_sequence) REFERENCES group_events(round_id, sequence)
+                        DEFERRABLE INITIALLY DEFERRED
+                );
+                CREATE TABLE IF NOT EXISTS group_events (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    round_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL CHECK (typeof(sequence) = 'integer' AND sequence >= 0),
+                    speaker_id TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    generation_id TEXT,
+                    UNIQUE(round_id, sequence),
+                    FOREIGN KEY (session_id, round_id) REFERENCES group_rounds(session_id, id),
+                    FOREIGN KEY (session_id, speaker_id) REFERENCES group_participants(session_id, character_id),
+                    CHECK (
+                        (sequence = 0 AND speaker_id = 'player' AND generation_id IS NULL) OR
+                        (sequence > 0 AND speaker_id <> 'player')
+                    )
+                );
+                COMMIT;
             """)
 
     def connect(self) -> sqlite3.Connection:
@@ -89,6 +134,94 @@ class SessionStore:
                 db.execute("INSERT INTO turns VALUES (?, ?, ?, ?)",
                            (turn["id"], session_id, position, encode(turn)))
             return True
+
+    def create_group(self, session: dict) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO group_sessions VALUES (?, ?, ?, ?)",
+                (session["id"], session["world_id"], encode(session["context"]), session["created_at"]),
+            )
+            db.executemany(
+                "INSERT INTO group_participants VALUES (?, ?, ?, ?)",
+                ((session["id"], member["character_id"], member["name"], member["card"])
+                 for member in session["participants"]),
+            )
+
+    def list_groups(self) -> list[dict]:
+        with closing(self.connect()) as db:
+            rows = db.execute("""
+                SELECT g.id, g.world_id, g.created_at, COUNT(p.character_id) AS npc_count
+                FROM group_sessions AS g
+                JOIN group_participants AS p ON p.session_id = g.id AND p.character_id <> 'player'
+                GROUP BY g.id
+                ORDER BY g.created_at DESC
+            """)
+            return [{**dict(row), "mode": "group"} for row in rows]
+
+    def is_group(self, session_id: str) -> bool:
+        with closing(self.connect()) as db:
+            return db.execute("SELECT 1 FROM group_sessions WHERE id = ?", (session_id,)).fetchone() is not None
+
+    def get_group(self, session_id: str) -> dict | None:
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            session = db.execute("SELECT * FROM group_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not session:
+                return None
+            participants = [dict(row) for row in db.execute("""
+                SELECT character_id, name, card FROM group_participants WHERE session_id = ?
+                ORDER BY (character_id <> 'player'), rowid
+            """, (session_id,))]
+            rounds = {
+                row["id"]: {**dict(row), "events": []}
+                for row in db.execute("""
+                    SELECT id, position FROM group_rounds WHERE session_id = ? ORDER BY position
+                """, (session_id,))
+            }
+            for event in db.execute("""
+                SELECT e.id, e.round_id, e.sequence, e.speaker_id, e.content, e.generation_id
+                FROM group_rounds AS r
+                JOIN group_events AS e ON e.session_id = r.session_id AND e.round_id = r.id
+                WHERE r.session_id = ?
+                ORDER BY r.position, e.sequence
+            """, (session_id,)):
+                item = dict(event)
+                rounds[item.pop("round_id")]["events"].append(item)
+            return {**dict(session), "mode": "group", "context": json.loads(session["context"]),
+                    "participants": participants, "rounds": list(rounds.values())}
+
+    def save_group_context(self, session_id: str, changes: dict) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE group_sessions SET context = json_patch(context, ?) WHERE id = ?",
+                       (encode(changes), session_id))
+
+    def save_group_card(self, session_id: str, character_id: str, card: str) -> bool:
+        with closing(self.connect()) as db, db:
+            cursor = db.execute("""
+                UPDATE group_participants SET card = ?
+                WHERE session_id = ? AND character_id = ? AND character_id <> 'player'
+            """, (card, session_id, character_id))
+            return cursor.rowcount == 1
+
+    def append_group_round(self, session_id: str, player_input: str, micro_turns: list[dict]) -> str:
+        round_id = str(uuid4())
+        events = [{"speaker_id": "player", "content": player_input}, *micro_turns]
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                INSERT INTO group_rounds (id, session_id, position)
+                SELECT ?, ?, COALESCE(MAX(position) + 1, 0)
+                FROM group_rounds WHERE session_id = ?
+            """, (round_id, session_id, session_id))
+            db.executemany("""
+                INSERT INTO group_events (id, round_id, session_id, sequence, speaker_id, content, generation_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                (str(uuid4()), round_id, session_id, sequence, event["speaker_id"],
+                 event["content"], event.get("generation_id"))
+                for sequence, event in enumerate(events)
+            ))
+        return round_id
 
 
 class BaselineStore:

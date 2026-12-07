@@ -11,6 +11,7 @@ from .contracts import InferenceError, InferenceProvider
 from .storage import BaselineStore, SessionStore
 
 INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
+GROUP_INFERENCE_PENDING = "Phiên nhóm sẽ hỗ trợ generation từ L2.2."
 
 
 def now() -> str:
@@ -36,9 +37,10 @@ class LocalError(Exception):
 class Roleplay:
     def __init__(
         self, world: dict, default_system_prompt: str, sessions: SessionStore, baselines: BaselineStore,
-        config: ConfigStore, providers: dict[str, InferenceProvider],
+        config: ConfigStore, providers: dict[str, InferenceProvider], group_setup: dict,
     ):
         self.world = world
+        self.group_setup = group_setup
         self.default_system_prompt = default_system_prompt
         self.sessions = sessions
         self.baselines = baselines
@@ -61,10 +63,42 @@ class Roleplay:
         self.sessions.create(session)
         return {**session, "turns": []}
 
+    def create_group(self, world_id: str, npc_ids: list[str]) -> dict:
+        if world_id != self.world["id"] or world_id != self.group_setup["world_id"]:
+            raise LocalError("Không tìm thấy thế giới cho phiên nhóm.", 404)
+        if len(npc_ids) < 2 or len(set(npc_ids)) != len(npc_ids) or "player" in npc_ids:
+            raise LocalError("Chọn ít nhất hai NPC khác nhau cho phiên nhóm.", 422)
+        npcs = self.world["npcs"]
+        cards = self.group_setup["cards"]
+        if any(npc_id not in npcs or npc_id not in cards for npc_id in npc_ids):
+            raise LocalError("Không tìm thấy NPC trong thế giới của phiên nhóm.", 404)
+        context = {
+            "system_prompt": self.default_system_prompt,
+            "user_persona": self.world["user_persona"],
+            "world_context": "\n\n".join((self.world["description"], *self.world["locations"])),
+            "scenario": self.group_setup["scenario"],
+        }
+        participants = [
+            {"character_id": "player", "name": self.group_setup["player_name"], "card": None},
+            *({"character_id": npc_id, "name": npcs[npc_id]["name"], "card": cards[npc_id]}
+              for npc_id in npc_ids),
+        ]
+        session = {"id": str(uuid4()), "world_id": world_id, "created_at": now(), "mode": "group",
+                   "context": context, "participants": participants, "rounds": []}
+        self.sessions.create_group(session)
+        return session
+
+    def list_sessions(self) -> list[dict]:
+        return sorted(self.sessions.list() + self.sessions.list_groups(),
+                      key=lambda session: session["created_at"], reverse=True)
+
     def get_session(self, session_id: str) -> dict:
         session = self.sessions.get(session_id)
         if not session:
-            raise LocalError("Không tìm thấy phiên.", 404)
+            group = self.sessions.get_group(session_id)
+            if group is None:
+                raise LocalError("Không tìm thấy phiên.", 404)
+            return group
         context = session["context"]
         if "scenario" not in context:
             # Split only the known, unedited default from older sessions.
@@ -80,9 +114,24 @@ class Roleplay:
         self.check_idle(session_id)
         session = self.get_session(session_id)
         self.check_secrets(changes)
+        if session.get("mode") == "group":
+            if "character_card" in changes:
+                raise LocalError("Hãy chỉnh Character Card theo từng NPC trong phiên nhóm.", 422)
+            self.sessions.save_group_context(session_id, changes)
+            return self.get_session(session_id)
         session["context"].update(changes)
         self.sessions.save_context(session_id, session["context"])
         return session
+
+    def save_group_card(self, session_id: str, character_id: str, card: str) -> dict:
+        self.check_secrets(card)
+        if not self.sessions.save_group_card(session_id, character_id, card):
+            raise LocalError("Không tìm thấy NPC trong phiên nhóm.", 404)
+        return {"character_id": character_id, "card": card}
+
+    def check_inference_mode(self, session_id: str) -> None:
+        if self.sessions.is_group(session_id):
+            raise LocalError(GROUP_INFERENCE_PENDING, 409)
 
     def check_idle(self, session_id: str) -> None:
         if session_id in self.active_sessions:
@@ -108,6 +157,8 @@ class Roleplay:
         self, session_id: str, user_input: str | None, regenerate_id: str | None
     ) -> AsyncIterator[dict]:
         session = self.get_session(session_id)
+        if session.get("mode") == "group":
+            raise LocalError(GROUP_INFERENCE_PENDING, 409)
         turns = session["turns"]
         last = turns[-1] if turns else None
         if regenerate_id is not None:
@@ -206,6 +257,7 @@ class Roleplay:
         yield {"type": "done", "turn": turn}
 
     def approve(self, session_id: str, turn_id: str, comment: str) -> dict:
+        self.check_inference_mode(session_id)
         session = self.get_session(session_id)
         turn = next((item for item in session["turns"] if item["id"] == turn_id), None)
         if turn is None:

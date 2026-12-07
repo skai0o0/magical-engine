@@ -36,3 +36,9 @@ Engine ước lượng input bằng `64 + sum(16 + ceil(utf8_bytes / bytes_per_t
 **Trạng thái:** Product Owner chấp nhận cấu trúc module tại `31baf1b` và duyệt đóng băng L1.
 
 Ở các Level tiếp theo, để các hoạt động tạm thời và mục tiêu ngắn hạn của NPC trong dữ liệu tình huống hoặc trạng thái phù hợp. Hồ sơ nhân vật dành cho đặc điểm ổn định. Đây là bài học từ nghiệm thu, áp dụng khi thiết kế Level tiếp theo.
+
+## D-006 · Persistence của phiên nhóm và Event History
+
+**Trạng thái:** Advisor đã review thiết kế tại `8361759`. Nem duyệt schema bổ sung, hợp đồng API và tiêu chí nghiệm thu L2.1.
+
+Dùng bốn bảng SQLite bổ sung cho phiên nhóm, thành viên, Round và Event. Các bảng L1 tiếp tục phục vụ phiên 1-1. Event dùng ID người nói và vị trí trong Round. Composite FK kiểm tra Round và người nói thuộc cùng Session. Ràng buộc deferred yêu cầu event đầu của người chơi tồn tại khi transaction ghi Round commit. Card và Scenario mặc định của nhóm có dữ liệu riêng để bảo toàn bộ Card L1 đã dùng cho nghiệm thu. Sử dụng fixture offline để kiểm tra nhiều Micro-turn trong L2.1.
