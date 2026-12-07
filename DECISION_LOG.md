@@ -48,3 +48,9 @@ Dùng bốn bảng SQLite bổ sung cho phiên nhóm, thành viên, Round và Ev
 **Trạng thái:** Advisor đã review tại `e4b42cb`. Nem duyệt thiết kế, API, persistence, streaming và tiêu chí L2.2.
 
 Mỗi lượt group dùng một request Chat Completions với JSON prompt-only và kiểm tra toàn batch phía server. `max_batch_micro_turns` mặc định 8. Group System Prompt và Batch Protocol hiển thị thành hai lớp độc lập. Điều kiện provider hoàn thành của group là HTTP response đầy đủ và `finish_reason="stop"` với JSON thường, hoặc cả `stop` và `[DONE]` với SSE. Sau kiểm tra hoàn thành và hợp đồng JSON, một transaction ghi Round, Player Event, NPC Events và một Generation Snapshot. UI hiển thị Micro-turn sau khi commit. Giữ hành vi inference L1 và hoãn regenerate của group.
+
+## D-008 · Sequential với Round mở và NPC do người chơi chọn
+
+**Trạng thái:** Triển khai theo phạm vi Nem yêu cầu, thiết kế công bố tại `897c574`.
+
+Phiên nhóm lưu chế độ Batch hoặc Sequential. Sequential mở Round bằng một Player Event, sau đó mỗi lần người chơi chọn NPC gọi đúng một request và lưu một snapshot cùng một NPC Event khi thành công. Context giữ roster đầy đủ, history trước Round, input và các Micro-turn đã commit trong Round mở. Engine dùng speaker đã chọn để gán event, còn model trả lời bằng văn bản thuần. Khóa phiên chia sẻ với Batch. SQLite lưu trạng thái Round và số lần dispatch để mở lại sau restart. Token và latency của Round cộng từ các snapshot thành công đã lưu. Prompt, Card và payload Batch được bảo toàn để phục vụ so sánh.

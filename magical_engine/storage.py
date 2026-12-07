@@ -11,13 +11,17 @@ def encode(value: dict) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
+class RoundConflict(Exception):
+    """The session mode or open Round changed before a write."""
+
+
 class SessionStore:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript("""
-                BEGIN;
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
                     world_id TEXT NOT NULL,
@@ -119,8 +123,30 @@ class SessionStore:
                 BEGIN
                     SELECT RAISE(ABORT, 'Generation identity is immutable');
                 END;
-                COMMIT;
             """)
+            self._migrate_sequential(db)
+
+    @staticmethod
+    def _migrate_sequential(db: sqlite3.Connection) -> None:
+        modes = "TEXT NOT NULL DEFAULT 'batch' CHECK (generation_mode IN ('batch', 'sequential'))"
+        columns = {
+            "group_sessions": {"generation_mode": modes},
+            "group_rounds": {
+                "generation_mode": modes,
+                "state": "TEXT NOT NULL DEFAULT 'closed' CHECK (state = 'closed' OR "
+                         "(state = 'open' AND generation_mode = 'sequential'))",
+                "api_calls": "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(api_calls) = 'integer' AND api_calls >= 0)",
+            },
+        }
+        for table, additions in columns.items():
+            existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+            for column, declaration in additions.items():
+                if column not in existing:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS group_single_open_round ON group_rounds(session_id)
+            WHERE state = 'open'
+        """)
 
     def connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path)
@@ -182,7 +208,7 @@ class SessionStore:
     def create_group(self, session: dict) -> None:
         with closing(self.connect()) as db, db:
             db.execute(
-                "INSERT INTO group_sessions VALUES (?, ?, ?, ?)",
+                "INSERT INTO group_sessions (id, world_id, context, created_at) VALUES (?, ?, ?, ?)",
                 (session["id"], session["world_id"], encode(session["context"]), session["created_at"]),
             )
             db.executemany(
@@ -203,8 +229,12 @@ class SessionStore:
             return [{**dict(row), "mode": "group"} for row in rows]
 
     def is_group(self, session_id: str) -> bool:
+        return self.group_generation_mode(session_id) is not None
+
+    def group_generation_mode(self, session_id: str) -> str | None:
         with closing(self.connect()) as db:
-            return db.execute("SELECT 1 FROM group_sessions WHERE id = ?", (session_id,)).fetchone() is not None
+            row = db.execute("SELECT generation_mode FROM group_sessions WHERE id = ?", (session_id,)).fetchone()
+            return row["generation_mode"] if row is not None else None
 
     def get_group(self, session_id: str) -> dict | None:
         with closing(self.connect()) as db:
@@ -219,11 +249,17 @@ class SessionStore:
             rounds = {
                 row["id"]: {**dict(row), "events": []}
                 for row in db.execute("""
-                    SELECT r.id, r.position, (
+                    SELECT r.id, r.position, r.generation_mode, r.state, (
                         SELECT g.id FROM group_generations AS g
                         WHERE g.session_id = r.session_id AND g.round_id = r.id
                         ORDER BY g.rowid DESC LIMIT 1
-                    ) AS generation_id
+                    ) AS generation_id,
+                    CASE WHEN r.generation_mode = 'sequential' THEN r.api_calls
+                         ELSE COALESCE((
+                            SELECT SUM(json_extract(g.snapshot, '$.api_calls')) FROM group_generations AS g
+                            WHERE g.session_id = r.session_id AND g.round_id = r.id
+                         ), 0)
+                    END AS api_calls
                     FROM group_rounds AS r WHERE r.session_id = ? ORDER BY r.position
                 """, (session_id,))
             }
@@ -236,6 +272,23 @@ class SessionStore:
             """, (session_id,)):
                 item = dict(event)
                 rounds[item.pop("round_id")]["events"].append(item)
+            for item in rounds.values():
+                if item["generation_mode"] == "sequential":
+                    item["generations"] = []
+            for row in db.execute("""
+                SELECT g.id, g.round_id, e.speaker_id,
+                       json_extract(g.snapshot, '$.usage') AS usage,
+                       json_extract(g.snapshot, '$.latency_ms') AS latency_ms
+                FROM group_events AS e
+                JOIN group_rounds AS r ON r.session_id = e.session_id AND r.id = e.round_id
+                JOIN group_generations AS g ON g.session_id = e.session_id AND g.round_id = e.round_id
+                                           AND g.id = e.generation_id
+                WHERE r.session_id = ? AND r.generation_mode = 'sequential'
+                ORDER BY r.position, e.sequence
+            """, (session_id,)):
+                summary = dict(row)
+                summary["usage"] = json.loads(summary["usage"]) if summary["usage"] is not None else None
+                rounds[summary.pop("round_id")]["generations"].append(summary)
             return {**dict(session), "mode": "group", "context": json.loads(session["context"]),
                     "participants": participants, "rounds": list(rounds.values())}
 
@@ -262,6 +315,56 @@ class SessionStore:
             session_id, player_input, snapshot["micro_turns"], snapshot, legacy_scenario,
         )
 
+    def set_group_generation_mode(self, session_id: str, mode: str) -> bool:
+        with closing(self.connect()) as db, db:
+            cursor = db.execute("""
+                UPDATE group_sessions SET generation_mode = ? WHERE id = ?
+                AND NOT EXISTS (SELECT 1 FROM group_rounds WHERE session_id = ? AND state = 'open')
+            """, (mode, session_id, session_id))
+            return cursor.rowcount == 1
+
+    def open_sequential_round(self, session_id: str, player_input: str) -> None:
+        self._write_group_round(session_id, player_input, [], sequential=True)
+
+    def close_sequential_round(self, session_id: str, round_id: str) -> bool:
+        with closing(self.connect()) as db, db:
+            cursor = db.execute("""
+                UPDATE group_rounds SET state = 'closed'
+                WHERE id = ? AND session_id = ? AND generation_mode = 'sequential' AND state = 'open'
+            """, (round_id, session_id))
+            return cursor.rowcount == 1
+
+    def record_round_dispatch(self, session_id: str, round_id: str) -> int:
+        with closing(self.connect()) as db, db:
+            row = db.execute("""
+                UPDATE group_rounds SET api_calls = api_calls + 1
+                WHERE id = ? AND session_id = ? AND generation_mode = 'sequential' AND state = 'open'
+                RETURNING api_calls
+            """, (round_id, session_id)).fetchone()
+            if row is None:
+                raise RoundConflict("Round Sequential không còn mở.")
+            return row["api_calls"]
+
+    def append_sequential_generation(
+        self, session_id: str, round_id: str, sequence: int, snapshot: dict, legacy_scenario: str,
+    ) -> dict:
+        turn, = snapshot["micro_turns"]
+        event = {**turn, "id": str(uuid4()), "sequence": sequence, "generation_id": snapshot["id"]}
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""
+                SELECT (
+                    SELECT MAX(sequence) + 1 FROM group_events WHERE session_id = ? AND round_id = ?
+                ) AS next_sequence
+                FROM group_rounds WHERE session_id = ? AND id = ?
+                AND generation_mode = 'sequential' AND state = 'open'
+            """, (session_id, round_id, session_id, round_id)).fetchone()
+            if row is None or row["next_sequence"] != sequence:
+                raise RoundConflict("Round đã thay đổi. Hãy mở lại phiên trước khi sinh phản hồi.")
+            self._insert_generation(db, session_id, round_id, snapshot, legacy_scenario)
+            self._insert_group_events(db, session_id, round_id, [event])
+        return event
+
     def get_group_generation(self, session_id: str, generation_id: str) -> dict | None:
         with closing(self.connect()) as db:
             row = db.execute("""
@@ -274,6 +377,7 @@ class SessionStore:
     def _write_group_round(
         self, session_id: str, player_input: str, micro_turns: list[dict],
         snapshot: dict | None = None, legacy_scenario: str | None = None,
+        *, sequential: bool = False,
     ) -> dict:
         round_id = str(uuid4())
         generation_id = snapshot["id"] if snapshot is not None else None
@@ -285,31 +389,52 @@ class SessionStore:
         } for sequence, event in enumerate(micro_turns, start=1))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            mode, state = ("sequential", "open") if sequential else ("batch", "closed")
+            if sequential or snapshot is not None:
+                group = db.execute("""
+                    SELECT generation_mode, EXISTS (
+                        SELECT 1 FROM group_rounds WHERE session_id = ? AND state = 'open'
+                    ) AS already_open
+                    FROM group_sessions WHERE id = ?
+                """, (session_id, session_id)).fetchone()
+                if group is None or group["generation_mode"] != mode or group["already_open"]:
+                    raise RoundConflict("Chế độ phiên hoặc trạng thái Round đã thay đổi.")
             position = db.execute("""
-                INSERT INTO group_rounds (id, session_id, position)
-                SELECT ?, ?, COALESCE(MAX(position) + 1, 0)
+                INSERT INTO group_rounds (id, session_id, position, generation_mode, state)
+                SELECT ?, ?, COALESCE(MAX(position) + 1, 0), ?, ?
                 FROM group_rounds WHERE session_id = ?
                 RETURNING position
-            """, (round_id, session_id, session_id)).fetchone()["position"]
+            """, (round_id, session_id, mode, state, session_id)).fetchone()["position"]
             if snapshot is not None:
-                db.execute("""
-                    INSERT INTO group_generations (id, session_id, round_id, created_at, snapshot)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (generation_id, session_id, round_id, snapshot["created_at"], encode(snapshot)))
-                if legacy_scenario is not None:
-                    db.execute("""
-                        UPDATE group_sessions SET context = json_patch(context, ?)
-                        WHERE id = ? AND json_extract(context, '$.scenario') = ?
-                    """, (encode({"scenario": snapshot["context"]["sources"]["scenario"]}),
-                          session_id, legacy_scenario))
-            db.executemany("""
-                INSERT INTO group_events (id, round_id, session_id, sequence, speaker_id, content, generation_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                (event["id"], round_id, session_id, event["sequence"], event["speaker_id"],
-                 event["content"], event["generation_id"]) for event in events
-            ))
-        return {"id": round_id, "position": position, "generation_id": generation_id, "events": events}
+                self._insert_generation(db, session_id, round_id, snapshot, legacy_scenario)
+            self._insert_group_events(db, session_id, round_id, events)
+        return {"id": round_id, "position": position, "generation_id": generation_id, "events": events,
+                "generation_mode": mode, "state": state, "api_calls": snapshot["api_calls"] if snapshot else 0}
+
+    @staticmethod
+    def _insert_generation(
+        db: sqlite3.Connection, session_id: str, round_id: str, snapshot: dict, legacy_scenario: str | None,
+    ) -> None:
+        db.execute("""
+            INSERT INTO group_generations (id, session_id, round_id, created_at, snapshot)
+            VALUES (?, ?, ?, ?, ?)
+        """, (snapshot["id"], session_id, round_id, snapshot["created_at"], encode(snapshot)))
+        if legacy_scenario is not None:
+            db.execute("""
+                UPDATE group_sessions SET context = json_patch(context, ?)
+                WHERE id = ? AND json_extract(context, '$.scenario') = ?
+            """, (encode({"scenario": snapshot["context"]["sources"]["scenario"]}),
+                  session_id, legacy_scenario))
+
+    @staticmethod
+    def _insert_group_events(db: sqlite3.Connection, session_id: str, round_id: str, events: list[dict]) -> None:
+        db.executemany("""
+            INSERT INTO group_events (id, round_id, session_id, sequence, speaker_id, content, generation_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            (event["id"], round_id, session_id, event["sequence"], event["speaker_id"],
+             event["content"], event["generation_id"]) for event in events
+        ))
 
 
 class BaselineStore:

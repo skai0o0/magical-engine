@@ -35,6 +35,9 @@ body { margin: 0; min-width: 320px; }
 .thread-header { padding-top: 1.55rem; border-bottom: 1px solid var(--line); }
 .thread-heading { display: flex; justify-content: space-between; align-items: start; gap: .75rem; }
 .thread-heading button { flex-shrink: 0; }
+#generation-mode-field { max-width: 15rem; margin-top: .65rem; }
+#round-status { margin-bottom: .55rem; }
+#round-speaker { margin-top: .3rem; }
 #group-roster { margin-top: .8rem; }
 #group-roster h2, #group-characters legend { font-size: .85rem; }
 #participants { display: flex; flex-wrap: wrap; gap: .35rem .9rem; list-style: none; padding: 0; margin: 0; }

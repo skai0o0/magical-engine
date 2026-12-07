@@ -1,16 +1,16 @@
 import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, contextmanager
 from datetime import UTC, datetime
 from time import perf_counter
 from uuid import uuid4
 
 from . import __version__
-from .batch import BatchOutputError, assemble_group, parse_batch
+from .batch import BatchOutputError, assemble_group, assemble_sequential, parse_batch
 from .config import ConfigStore
 from .context import assemble, estimate_input, world_layers
 from .contracts import InferenceError, InferenceProvider
-from .storage import BaselineStore, SessionStore
+from .storage import BaselineStore, RoundConflict, SessionStore
 
 INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
 GROUP_REGENERATE_UNAVAILABLE = "L2.2 chưa hỗ trợ tạo lại phản hồi của phiên nhóm."
@@ -89,7 +89,7 @@ class Roleplay:
         }
         session = {"id": str(uuid4()), "world_id": world_id, "created_at": now(), "mode": "group",
                    "context": context, "participants": participants, "rounds": [],
-                   "uses_solo_prompt": False}
+                   "generation_mode": "batch", "uses_solo_prompt": False}
         self.sessions.create_group(session)
         return session
 
@@ -149,6 +149,46 @@ class Roleplay:
             raise LocalError("Không tìm thấy Generation trong phiên.", 404)
         return generation
 
+    def set_generation_mode(self, session_id: str, mode: str) -> dict:
+        self.check_idle(session_id)
+        if not self.sessions.is_group(session_id):
+            raise LocalError("Không tìm thấy phiên nhóm.", 404)
+        if not self.sessions.set_group_generation_mode(session_id, mode):
+            raise LocalError("Hãy kết thúc Round trước khi đổi chế độ.", 409)
+        return self.get_session(session_id)
+
+    def open_round(self, session_id: str, player_input: str) -> dict:
+        self.check_idle(session_id)
+        mode = self.sessions.group_generation_mode(session_id)
+        if mode is None:
+            raise LocalError("Không tìm thấy phiên nhóm.", 404)
+        if mode != "sequential":
+            raise LocalError("Hãy chọn Sequential để mở Round.", 409)
+        if not player_input.strip():
+            raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
+        self.check_secrets(player_input)
+        try:
+            self.sessions.open_sequential_round(session_id, player_input)
+        except RoundConflict as error:
+            raise LocalError(str(error), 409) from None
+        return self.get_session(session_id)
+
+    @staticmethod
+    def sequential_round(session: dict, round_id: str) -> dict:
+        round_ = next((item for item in session.get("rounds", []) if item["id"] == round_id), None)
+        if round_ is None:
+            raise LocalError("Không tìm thấy Round trong phiên nhóm.", 404)
+        if round_["state"] != "open" or round_["generation_mode"] != "sequential":
+            raise LocalError("Round Sequential không còn mở.", 409)
+        return round_
+
+    def close_round(self, session_id: str, round_id: str) -> dict:
+        self.check_idle(session_id)
+        self.sequential_round(self.get_session(session_id), round_id)
+        if not self.sessions.close_sequential_round(session_id, round_id):
+            raise LocalError("Round Sequential không còn mở.", 409)
+        return self.get_session(session_id)
+
     def check_idle(self, session_id: str) -> None:
         if session_id in self.active_sessions:
             raise LocalError("Phiên đang xử lý một lượt. Hãy chờ phản hồi.", 409)
@@ -157,17 +197,37 @@ class Roleplay:
         if contains_secret(value, self.config.secrets()):
             raise LocalError("Nội dung chứa thông tin xác thực phía server.")
 
-    async def run_turn(
-        self, session_id: str, user_input: str | None, regenerate_id: str | None
-    ) -> AsyncIterator[dict]:
+    @contextmanager
+    def lock_session(self, session_id: str):
         self.check_idle(session_id)
         self.active_sessions.add(session_id)
         try:
+            yield
+        finally:
+            self.active_sessions.remove(session_id)
+
+    async def run_turn(
+        self, session_id: str, user_input: str | None, regenerate_id: str | None
+    ) -> AsyncIterator[dict]:
+        with self.lock_session(session_id):
             async with aclosing(self._infer(session_id, user_input, regenerate_id)) as events:
                 async for event in events:
                     yield event
-        finally:
-            self.active_sessions.remove(session_id)
+
+    async def run_sequential_turn(
+        self, session_id: str, round_id: str, speaker_id: str,
+    ) -> AsyncIterator[dict]:
+        with self.lock_session(session_id):
+            session = self.get_session(session_id)
+            round_ = self.sequential_round(session, round_id)
+            if not any(member["character_id"] == speaker_id and speaker_id != "player"
+                       for member in session["participants"]):
+                raise LocalError("Hãy chọn NPC thuộc phiên nhóm.", 422)
+            async with aclosing(self._infer_group(
+                session, round_["events"][0]["content"], round_=round_, speaker_id=speaker_id,
+            )) as events:
+                async for event in events:
+                    yield event
 
     async def _infer(
         self, session_id: str, user_input: str | None, regenerate_id: str | None
@@ -176,6 +236,8 @@ class Roleplay:
         if session.get("mode") == "group":
             if regenerate_id is not None:
                 raise LocalError(GROUP_REGENERATE_UNAVAILABLE, 409)
+            if session["generation_mode"] != "batch":
+                raise LocalError("Phiên này đang ở chế độ Sequential. Hãy mở Round để chọn NPC.", 409)
             async with aclosing(self._infer_group(session, user_input)) as events:
                 async for event in events:
                     yield event
@@ -277,9 +339,13 @@ class Roleplay:
             raise LocalError("Phiên đã thay đổi. Hãy mở lại trước khi gửi.", 409)
         yield {"type": "done", "turn": turn}
 
-    async def _infer_group(self, session: dict, user_input: str | None) -> AsyncIterator[dict]:
+    async def _infer_group(
+        self, session: dict, user_input: str | None, *, round_: dict | None = None, speaker_id: str = "",
+    ) -> AsyncIterator[dict]:
         stage = "preflight"
         api_calls = 0
+        mode = "batch" if round_ is None else "sequential"
+        dispatch_count = round_["api_calls"] if round_ is not None else 0
         try:
             if not user_input or not user_input.strip():
                 raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
@@ -293,7 +359,10 @@ class Roleplay:
             if config.provider == "openrouter" and not key:
                 raise LocalError("Cần đặt OPENROUTER_API_KEY phía server để dùng OpenRouter.")
 
-            context, messages = assemble_group(session, user_input, config.max_batch_micro_turns)
+            if round_ is None:
+                context, messages = assemble_group(session, user_input, config.max_batch_micro_turns)
+            else:
+                context, messages = assemble_sequential(session, round_, speaker_id)
             self.check_secrets(context)
             estimate = estimate_input(messages, config.bytes_per_token)
             budget = {
@@ -311,9 +380,14 @@ class Roleplay:
             self.check_secrets(payload)
             yield {"type": "request", "payload": payload, "context": context, "budget": budget}
 
+            if round_ is not None:
+                dispatch_count = self.sessions.record_round_dispatch(session["id"], round_["id"])
             stage = "provider"
             api_calls = 1
-            yield {"type": "progress", "api_calls": api_calls}
+            progress = {"type": "progress", "api_calls": api_calls}
+            if round_ is not None:
+                progress["round_api_calls"] = dispatch_count
+            yield progress
             started = perf_counter()
             chunks = []
             metadata = {}
@@ -330,11 +404,16 @@ class Roleplay:
             stage = "validation"
             raw_output = "".join(chunks)
             self.check_secrets(raw_output)
-            allowed = {npc["speaker_id"] for npc in context["roster"]}
-            micro_turns = parse_batch(raw_output, allowed, config.max_batch_micro_turns)
+            if round_ is None:
+                allowed = {npc["speaker_id"] for npc in context["roster"]}
+                micro_turns = parse_batch(raw_output, allowed, config.max_batch_micro_turns)
+            else:
+                if not raw_output.strip():
+                    raise BatchOutputError("Provider không trả lời nhập vai có nội dung.")
+                micro_turns = [{"speaker_id": speaker_id, "content": raw_output}]
             if any(marker in text.lower() for marker in INLINE_REASONING_MARKERS
                    for text in (raw_output, *(turn["content"] for turn in micro_turns))):
-                raise BatchOutputError("Provider gửi reasoning trong nội dung batch.")
+                raise BatchOutputError("Provider gửi reasoning trong nội dung phản hồi nhóm.")
             snapshot = {
                 "id": str(uuid4()), "created_at": now(), "schema_version": 1, "engine_version": __version__,
                 "context": context, "request": payload, "budget": budget, "provider": config.provider,
@@ -344,25 +423,42 @@ class Roleplay:
                 "raw_visible_output": raw_output, "micro_turns": micro_turns, "usage": usage or None,
                 "latency_ms": latency_ms, "api_calls": api_calls, "micro_turn_count": len(micro_turns),
             }
+            if round_ is not None:
+                snapshot.update(generation_mode="sequential", speaker_id=speaker_id)
             self.check_secrets(snapshot)
 
             stage = "commit"
-            round_ = self.sessions.append_group_batch(
-                session["id"], user_input, snapshot, self.group_setup["scenario"],
-            )
             summary = {field: snapshot[field] for field in (
                 "id", "requested_model", "returned_model", "usage", "latency_ms", "api_calls", "micro_turn_count",
             )}
-            yield {"type": "done", "round": round_, "generation": summary}
-        except (BatchOutputError, InferenceError, LocalError, sqlite3.Error, OSError, UnicodeError) as error:
+            if round_ is None:
+                committed = self.sessions.append_group_batch(
+                    session["id"], user_input, snapshot, self.group_setup["scenario"],
+                )
+            else:
+                event = self.sessions.append_sequential_generation(
+                    session["id"], round_["id"], round_["events"][-1]["sequence"] + 1,
+                    snapshot, self.group_setup["scenario"],
+                )
+                summary["speaker_id"] = speaker_id
+                item = {key: summary[key] for key in ("id", "speaker_id", "usage", "latency_ms")}
+                committed = {
+                    **round_, "generation_id": snapshot["id"], "api_calls": dispatch_count,
+                    "events": [*round_["events"], event], "generations": [*round_["generations"], item],
+                }
+            yield {"type": "done", "round": committed, "generation": summary}
+        except (BatchOutputError, InferenceError, LocalError, RoundConflict, sqlite3.Error, OSError, UnicodeError) as error:
             if isinstance(error, (sqlite3.Error, OSError)):
-                message = "Không thể lưu batch vào phiên. Lịch sử chưa được thay đổi."
+                message = "Không thể lưu lượt nhóm vào phiên. Lịch sử chưa được thay đổi."
             elif isinstance(error, UnicodeError):
-                message = "Batch chứa Unicode không hợp lệ."
+                message = "Phản hồi nhóm chứa Unicode không hợp lệ."
             else:
                 message = str(error)
-            yield {"type": "error", "stage": stage, "code": f"batch_{stage}_failed",
-                   "message": message, "api_calls": api_calls}
+            failure = {"type": "error", "stage": stage, "code": f"{mode}_{stage}_failed",
+                       "message": message, "api_calls": api_calls}
+            if round_ is not None:
+                failure["round_api_calls"] = dispatch_count
+            yield failure
 
     def approve(self, session_id: str, turn_id: str, comment: str) -> dict:
         if self.sessions.is_group(session_id):

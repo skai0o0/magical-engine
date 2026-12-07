@@ -1,7 +1,7 @@
 import json
 import logging
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -74,6 +74,18 @@ class TurnInput(Input):
         return self
 
 
+class GenerationModeEdit(Input):
+    mode: Literal["batch", "sequential"]
+
+
+class RoundInput(Input):
+    text: str
+
+
+class SpeakerInput(Input):
+    speaker_id: str
+
+
 class Approval(Input):
     turn_id: UUID
     comment: str = Field(min_length=1)
@@ -81,6 +93,26 @@ class Approval(Input):
 
 def get_engine(request: Request) -> Roleplay:
     return request.app.state.engine
+
+
+def turn_response(source: AsyncGenerator[dict, None], group_mode: str | None = None) -> StreamingResponse:
+    async def stream() -> AsyncIterator[str]:
+        try:
+            async with aclosing(source) as events:
+                async for event in events:
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+        except (LocalError, InferenceError, OSError, sqlite3.Error) as error:
+            if isinstance(error, (OSError, sqlite3.Error)):
+                message = ("Không thể đọc hoặc ghi dữ liệu của phiên." if group_mode else
+                           "Không thể lưu lượt vào phiên.")
+            else:
+                message = str(error)
+            event = {"type": "error", "message": message}
+            if group_mode:
+                event.update(stage="preflight", code=f"{group_mode}_preflight_failed", api_calls=0)
+            yield json.dumps(event) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 def create_app(
@@ -104,7 +136,7 @@ def create_app(
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.2", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.3", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -201,35 +233,36 @@ def create_app(
     async def read_generation(request: Request, session_id: UUID, generation_id: UUID):
         return get_engine(request).get_generation(str(session_id), str(generation_id))
 
+    @app.put("/api/sessions/{session_id}/generation-mode")
+    async def edit_generation_mode(request: Request, session_id: UUID, input: GenerationModeEdit):
+        return get_engine(request).set_generation_mode(str(session_id), input.mode)
+
+    @app.post("/api/sessions/{session_id}/rounds", status_code=201)
+    async def open_round(request: Request, session_id: UUID, input: RoundInput):
+        return get_engine(request).open_round(str(session_id), input.text)
+
+    @app.post("/api/sessions/{session_id}/rounds/{round_id}/close")
+    async def close_round(request: Request, session_id: UUID, round_id: UUID):
+        return get_engine(request).close_round(str(session_id), str(round_id))
+
+    @app.post("/api/sessions/{session_id}/rounds/{round_id}/generations", response_class=StreamingResponse)
+    async def generate_sequential(request: Request, session_id: UUID, round_id: UUID, input: SpeakerInput):
+        engine = get_engine(request)
+        engine.check_idle(str(session_id))
+        return turn_response(engine.run_sequential_turn(str(session_id), str(round_id), input.speaker_id), "sequential")
+
     @app.post("/api/sessions/{session_id}/turns", response_class=StreamingResponse)
     async def send_turn(request: Request, session_id: UUID, input: TurnInput):
         engine = get_engine(request)
-        group = engine.sessions.is_group(str(session_id))
-        if group:
+        mode = engine.sessions.group_generation_mode(str(session_id))
+        if mode is not None:
             if input.regenerate_id is not None:
                 raise LocalError(GROUP_REGENERATE_UNAVAILABLE, 409)
             engine.check_idle(str(session_id))
+            if mode == "sequential":
+                raise LocalError("Phiên này đang ở chế độ Sequential. Hãy mở Round để chọn NPC.", 409)
         regenerate = str(input.regenerate_id) if input.regenerate_id else None
-
-        async def stream() -> AsyncIterator[str]:
-            try:
-                async with aclosing(engine.run_turn(str(session_id), input.text, regenerate)) as events:
-                    async for event in events:
-                        yield json.dumps(event, ensure_ascii=False) + "\n"
-            except (LocalError, InferenceError) as error:
-                event = {"type": "error", "message": str(error)}
-                if group:
-                    event.update(stage="preflight", code="batch_preflight_failed", api_calls=0)
-                yield json.dumps(event) + "\n"
-            except (OSError, sqlite3.Error):
-                event = {"type": "error", "message": "Không thể đọc hoặc ghi dữ liệu của phiên."} if group else {
-                    "type": "error", "message": "Không thể lưu lượt vào phiên.",
-                }
-                if group:
-                    event.update(stage="preflight", code="batch_preflight_failed", api_calls=0)
-                yield json.dumps(event) + "\n"
-
-        return StreamingResponse(stream(), media_type="application/x-ndjson")
+        return turn_response(engine.run_turn(str(session_id), input.text, regenerate), mode)
 
     @app.get("/api/baselines")
     async def list_baselines(request: Request):

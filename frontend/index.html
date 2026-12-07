@@ -42,6 +42,10 @@
             <button id="close-session" type="button" class="outline" hidden>Đóng phiên</button>
           </div>
           <p id="thread-subtitle" class="muted">Chọn một nhân vật để bắt đầu.</p>
+          <div id="generation-mode-field" class="field" hidden>
+            <label for="generation-mode">Chế độ sinh phản hồi</label>
+            <select id="generation-mode"><option value="batch">Batch</option><option value="sequential">Sequential</option></select>
+          </div>
           <div id="group-roster" hidden>
             <h2>Nhân vật tham gia</h2>
             <ul id="participants"></ul>
@@ -53,6 +57,15 @@
         <div id="pending-turn" class="pending-turn" hidden></div>
         <div class="composer">
           <p id="status" role="status" aria-live="polite" class="status"></p>
+          <p id="round-status" class="muted" hidden></p>
+          <div id="sequential-controls" hidden>
+            <label for="round-speaker">NPC phản hồi tiếp theo</label>
+            <select id="round-speaker"></select>
+            <div class="composer-actions">
+              <button id="close-round" type="button" class="outline">Kết thúc Round</button>
+              <button id="generate-sequential" type="button" class="primary">Sinh phản hồi</button>
+            </div>
+          </div>
           <form id="send-message">
             <div id="message-field">
               <label for="message">Lượt của bạn</label>
