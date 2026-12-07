@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.1 — Decision Foundation · Đã kiểm thử offline, chờ Muse kiểm tra WebUI** |
+| Level hiện tại | **L3.1 — Decision Foundation · Đã nghiệm thu kỹ thuật, chờ đặc tả L3.2** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -19,21 +19,23 @@
 | L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
-| L3.1 | Advisor duyệt thiết kế tại `3237624`, Nem phê duyệt triển khai. Đã có Decision Contract, adapter offline, Decision Snapshot và Inspector trong debug. 158 ca Pytest, frontend build và Chromium offline đạt. [Đặc tả](specs/L3.1-decision-foundation.md) · [Kết quả kiểm thử](acceptance/L3.1-decision-foundation.md) |
+| L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
 
-Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. L3.1 dừng tại bàn giao QA offline.
+Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. L3.1 dừng sau nghiệm thu kỹ thuật.
 
 ## Roadmap đề xuất L3 — Decision & Character Agency
 
 1. **L3.1 — Decision Foundation.** Thiết kế contract, trách nhiệm module, isolation và cách kiểm chứng.
-2. **L3.2 — Decision Model Research.** So sánh phương án model bằng dữ liệu thực nghiệm được duyệt.
+2. **L3.2 — Decision Model Research.** So sánh phương án model bằng dữ liệu thực nghiệm được duyệt. Kiểm chứng ảnh hưởng của Roleplay System Prompt lên chất lượng đánh giá định lượng và giữ chỉ dẫn Decision tách khỏi dữ liệu nhập vai.
 3. **L3.3 — Autonomous Speaker Selection.** Nghiên cứu tiêu chí chọn speaker và ranh giới scheduler.
 4. **L3.4 — Character Intent.** Xác định cách biểu diễn ý định NPC và quan hệ với roleplay.
 5. **L3.5 — Autonomous Roleplay Loop.** Nghiên cứu điều phối vòng lặp có ngân sách và điều kiện dừng.
 
 ## Backlog
 
-- **Combobox automation:** Muse ghi nhận vấn đề khi thao tác combobox tự động. Smoke Chromium hiện tại thao tác được các bộ chọn chế độ, NPC và Round. Cần thu lại bước tái hiện và trạng thái combobox tại thời điểm lỗi.
+- **Combobox automation.** Giữ quan sát của Muse về thao tác tự động với combobox. Cần ghi lại bộ chọn, trạng thái và bước tái hiện, gồm trường hợp sau reload.
+- **JSON trùng trong Decision Inspector.** Đối chiếu quan sát của Muse để xác định phần JSON lặp do hiển thị hay do dữ liệu. Session QA đã đối chiếu có 7 snapshot với 7 ID riêng.
+- **Snapshot dropdown.** Ghi nhận quan sát của Muse về danh sách snapshot. Cần bước tái hiện khi chọn NPC/Round và tải danh sách sau reload để xác định hành vi cần sửa.
 - **Structured Output Reliability:** Đánh giá độ ổn định của contract JSON Batch sau lỗi validation ở Round 2 của bài so sánh.
 - **Failed Generation Diagnostics:** Xem xét cách ghi dữ liệu chẩn đoán cho lượt thất bại để đối chiếu nguyên nhân và usage mà vẫn bảo vệ context riêng tư.
 - **Context Serialization Overhead:** Đo thêm ảnh hưởng của độ dài hội thoại, metadata và UUID trên cùng dữ liệu nguồn trước khi quyết định tối ưu.

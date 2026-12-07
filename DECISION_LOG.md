@@ -108,3 +108,9 @@ Giữ Session B · Full-context Sequential làm Reference Baseline và Session A
 Technical Advisor chấp nhận thiết kế tại `3237624` và Nem phê duyệt triển khai L3.1. Contract giữ Noul trong `[0,1]`, Choice theo đúng tập ID với dung sai `1e-6`, và Score theo ID mức ordinal. Kiểm tra dùng số hữu tỷ từ các giá trị thập phân JSON. Nguồn giá trị của fixture do Engine gắn, gồm `model_assigned_score` hoặc `ordinal`. Xác suất đã hiệu chỉnh dành cho nghiên cứu sau.
 
 Decision tái sử dụng projection khả kiến của một NPC từ L2. Adapter offline nhận projection và câu hỏi. Metadata truy vết nằm riêng trong snapshot. Đánh giá chỉ đọc Event History và Round, với tối đa một lần gọi adapter. Snapshot ghi nguyên tử ở thư mục JSON cục bộ, tách khỏi SQLite và Golden Baseline. Chỉ Authoritative Debug View được xem context, đánh giá hoặc đọc snapshot. Việc chọn model và điều phối tự động thuộc các milestone sau. [Đặc tả L3.1](specs/L3.1-decision-foundation.md)
+
+## D-015 · Nghiệm thu kỹ thuật Decision Foundation
+
+Technical Advisor chấp nhận implementation tại `f305ed056a6e2b653c4647990d02d18deaee0c0c` sau source review và đánh giá QA của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Group System Prompt thuộc dữ liệu của `sources.system_prompt`. Character Context Protocol thuộc luồng Roleplay. `trace` nằm riêng trong Decision Snapshot. Báo cáo QA gốc của Muse được giữ nguyên.
+
+Debug trở về Player View sau reload theo chủ ý. Snapshot cục bộ vẫn đọc được khi người vận hành bật lại Debug. Các quan sát JSON trùng, snapshot dropdown và combobox automation vào backlog. L3.2 cần kiểm chứng ảnh hưởng của Roleplay System Prompt lên kết quả định lượng với model thật, giữ chỉ dẫn Decision tách khỏi dữ liệu nhập vai. [Nghiệm thu L3.1](acceptance/L3.1-decision-foundation.md)
