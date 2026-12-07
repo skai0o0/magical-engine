@@ -11,7 +11,7 @@ from .config import ConfigStore, ProviderConfig
 from .context import ContextSelectionError, assemble, assemble_isolated, estimate_input, world_layers
 from .contracts import InferenceError, InferenceProvider
 from .storage import BaselineStore, RoundConflict, SessionStore
-from .visibility import has_restricted_events
+from .visibility import filter_observed_rounds, has_restricted_events
 
 INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
 GROUP_REGENERATE_UNAVAILABLE = "L2.2 chưa hỗ trợ tạo lại phản hồi của phiên nhóm."
@@ -90,7 +90,7 @@ class Roleplay:
         }
         session = {"id": str(uuid4()), "world_id": world_id, "created_at": now(), "mode": "group",
                    "context": context, "participants": participants, "rounds": [],
-                   "generation_mode": "batch", "uses_solo_prompt": False}
+                   "generation_mode": "batch", "context_mode": "full", "uses_solo_prompt": False}
         self.sessions.create_group(session)
         return session
 
@@ -175,26 +175,45 @@ class Roleplay:
         }
         return {"context": context, "messages": messages, "budget": budget}
 
-    def set_generation_mode(self, session_id: str, mode: str) -> dict:
+    def set_generation_mode(self, session_id: str, mode: str, context_mode: str = "full") -> dict:
         self.check_idle(session_id)
+        if context_mode == "isolated" and mode != "sequential":
+            raise LocalError("Context cách ly chỉ hỗ trợ Sequential.", 422)
         if not self.sessions.is_group(session_id):
             raise LocalError("Không tìm thấy phiên nhóm.", 404)
-        if not self.sessions.set_group_generation_mode(session_id, mode):
+        if not self.sessions.set_group_generation_mode(session_id, mode, context_mode):
             raise LocalError("Hãy kết thúc Round trước khi đổi chế độ.", 409)
         return self.get_session(session_id)
 
-    def open_round(self, session_id: str, player_input: str) -> dict:
+    @staticmethod
+    def event_observers(session: dict, speaker_id: str, observer_ids: list[str] | None) -> list[str] | None:
+        if session["context_mode"] != "isolated":
+            if observer_ids is not None:
+                raise LocalError("Chọn người quan sát chỉ khả dụng trong Sequential cách ly.", 422)
+            return None
+        members = {member["character_id"] for member in session["participants"]}
+        observers = members if observer_ids is None else set(observer_ids)
+        if observer_ids is not None and len(observers) != len(observer_ids):
+            raise LocalError("Danh sách người quan sát chứa ID trùng.", 422)
+        if speaker_id not in observers or not observers <= members:
+            raise LocalError("Người quan sát phải thuộc phiên và bao gồm người phát biểu.", 422)
+        return sorted(observers, key=lambda member: (member != "player", member))
+
+    def open_round(self, session_id: str, player_input: str, observer_ids: list[str] | None = None) -> dict:
         self.check_idle(session_id)
-        mode = self.sessions.group_generation_mode(session_id)
-        if mode is None:
+        session = self.get_session(session_id)
+        if session.get("mode") != "group":
             raise LocalError("Không tìm thấy phiên nhóm.", 404)
-        if mode != "sequential":
+        if session["generation_mode"] != "sequential":
             raise LocalError("Hãy chọn Sequential để mở Round.", 409)
         if not player_input.strip():
             raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
         self.check_secrets(player_input)
+        observers = self.event_observers(session, "player", observer_ids)
         try:
-            self.sessions.open_sequential_round(session_id, player_input)
+            self.sessions.open_sequential_round(
+                session_id, player_input, context_mode=session["context_mode"], player_observer_ids=observers,
+            )
         except RoundConflict as error:
             raise LocalError(str(error), 409) from None
         return self.get_session(session_id)
@@ -241,7 +260,8 @@ class Roleplay:
                     yield event
 
     async def run_sequential_turn(
-        self, session_id: str, round_id: str, speaker_id: str,
+        self, session_id: str, round_id: str, speaker_id: str, observer_ids: list[str] | None = None,
+        *, authoritative: bool = False,
     ) -> AsyncIterator[dict]:
         with self.lock_session(session_id):
             session = self.get_session(session_id)
@@ -249,8 +269,11 @@ class Roleplay:
             if not any(member["character_id"] == speaker_id and speaker_id != "player"
                        for member in session["participants"]):
                 raise LocalError("Hãy chọn NPC thuộc phiên nhóm.", 422)
+            observers = self.event_observers(session, speaker_id, observer_ids)
+            user_input = None if session["context_mode"] == "isolated" else round_["events"][0]["content"]
             async with aclosing(self._infer_group(
-                session, round_["events"][0]["content"], round_=round_, speaker_id=speaker_id,
+                session, user_input, round_=round_, speaker_id=speaker_id,
+                observer_ids=observers, authoritative=authoritative,
             )) as events:
                 async for event in events:
                     yield event
@@ -367,15 +390,17 @@ class Roleplay:
 
     async def _infer_group(
         self, session: dict, user_input: str | None, *, round_: dict | None = None, speaker_id: str = "",
+        observer_ids: list[str] | None = None, authoritative: bool = False,
     ) -> AsyncIterator[dict]:
         stage = "preflight"
         api_calls = 0
         mode = "batch" if round_ is None else "sequential"
+        isolated = round_ is not None and session["context_mode"] == "isolated"
         dispatch_count = round_["api_calls"] if round_ is not None else 0
         try:
-            if has_restricted_events(session):
+            if not isolated and has_restricted_events(session):
                 raise LocalError("Phiên có Event giới hạn người quan sát. Cần Context Isolation trước khi gọi inference.", 409)
-            if not user_input or not user_input.strip():
+            if not isolated and (not user_input or not user_input.strip()):
                 raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
             try:
                 config = self.config.load()
@@ -389,6 +414,8 @@ class Roleplay:
 
             if round_ is None:
                 context, messages = assemble_group(session, user_input, config.max_batch_micro_turns)
+            elif isolated:
+                context, messages = assemble_isolated(session, speaker_id, round_["id"])
             else:
                 context, messages = assemble_sequential(session, round_, speaker_id)
             self.check_secrets(context)
@@ -406,7 +433,10 @@ class Roleplay:
             adapter = self.providers[config.provider]
             payload = adapter.payload(config, messages)
             self.check_secrets(payload)
-            yield {"type": "request", "payload": payload, "context": context, "budget": budget}
+            if isolated and not authoritative:
+                yield {"type": "request", "context_mode": "isolated"}
+            else:
+                yield {"type": "request", "payload": payload, "context": context, "budget": budget}
 
             if round_ is not None:
                 dispatch_count = self.sessions.record_round_dispatch(session["id"], round_["id"])
@@ -439,6 +469,8 @@ class Roleplay:
                 if not raw_output.strip():
                     raise BatchOutputError("Provider không trả lời nhập vai có nội dung.")
                 micro_turns = [{"speaker_id": speaker_id, "content": raw_output}]
+                if isolated:
+                    micro_turns[0]["observer_ids"] = observer_ids
             if any(marker in text.lower() for marker in INLINE_REASONING_MARKERS
                    for text in (raw_output, *(turn["content"] for turn in micro_turns))):
                 raise BatchOutputError("Provider gửi reasoning trong nội dung phản hồi nhóm.")
@@ -453,6 +485,8 @@ class Roleplay:
             }
             if round_ is not None:
                 snapshot.update(generation_mode="sequential", speaker_id=speaker_id)
+            if isolated:
+                snapshot.update(context_mode="isolated")
             self.check_secrets(snapshot)
 
             stage = "commit"
@@ -470,12 +504,26 @@ class Roleplay:
                 )
                 summary["speaker_id"] = speaker_id
                 item = {key: summary[key] for key in ("id", "speaker_id", "usage", "latency_ms")}
+                if isolated:
+                    item["context_mode"] = "isolated"
                 committed = {
                     **round_, "generation_id": snapshot["id"], "api_calls": dispatch_count,
                     "events": [*round_["events"], event], "generations": [*round_["generations"], item],
                 }
-            yield {"type": "done", "round": committed, "generation": summary}
-        except (BatchOutputError, InferenceError, LocalError, RoundConflict, sqlite3.Error, OSError, UnicodeError) as error:
+                if isolated and not authoritative:
+                    committed, = filter_observed_rounds([committed], "player")
+                    if "player" not in observer_ids:
+                        summary = None
+                    else:
+                        summary = {**item, "api_calls": api_calls, "micro_turn_count": len(micro_turns)}
+            done = {"type": "done", "round": committed, "generation": summary}
+            if isolated:
+                done["visibility_restricted"] = (
+                    has_restricted_events(session) or len(observer_ids) < len(session["participants"])
+                )
+            yield done
+        except (BatchOutputError, ContextSelectionError, InferenceError, LocalError,
+                RoundConflict, sqlite3.Error, OSError, UnicodeError) as error:
             if isinstance(error, (sqlite3.Error, OSError)):
                 message = "Không thể lưu lượt nhóm vào phiên. Lịch sử chưa được thay đổi."
             elif isinstance(error, UnicodeError):

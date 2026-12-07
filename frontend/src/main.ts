@@ -38,8 +38,10 @@ interface GroupEvent {
   observer_ids?: string[];
 }
 type GenerationMode = "batch" | "sequential";
+type ContextMode = "full" | "isolated";
 interface SequentialGeneration {
   id: string; speaker_id: string; latency_ms: number; usage: Record<string, number> | null;
+  context_mode?: ContextMode;
 }
 interface GroupRound {
   id: string; position: number; generation_id: string | null; events: GroupEvent[];
@@ -53,6 +55,7 @@ interface GroupSession extends SessionIdentity {
   rounds: GroupRound[];
   uses_solo_prompt: boolean;
   generation_mode: GenerationMode;
+  context_mode: ContextMode;
   visibility_restricted?: boolean;
 }
 interface GroupContextSnapshot {
@@ -66,38 +69,41 @@ interface GroupContextSnapshot {
 }
 interface GenerationSummary {
   id: string;
-  requested_model: string;
-  returned_model: string | null;
+  requested_model?: string;
+  returned_model?: string | null;
   usage: Record<string, number> | null;
   latency_ms: number;
   api_calls: number;
   micro_turn_count: number;
 }
 interface GenerationSnapshot extends GenerationSummary {
-  context: GroupContextSnapshot;
+  context: GroupContextSnapshot | IsolatedContext;
   request: object;
   budget: Budget;
   raw_visible_output: string;
+  event?: GroupEvent;
+}
+interface IsolatedContext {
+  selected_npc_id: string;
+  sources: SessionContext;
+  public_roster: { character_id: string; name: string }[];
+  protocol: string;
+  history: ObservedRound[];
+  current_round: ObservedRound | null;
+  current_user_input: string | null;
 }
 interface CharacterContextPreview {
-  context: {
-    selected_npc_id: string;
-    sources: SessionContext;
-    public_roster: { character_id: string; name: string }[];
-    protocol: string;
-    history: ObservedRound[];
-    current_round: ObservedRound | null;
-    current_user_input: string | null;
-  };
+  context: IsolatedContext;
   messages: { role: "system" | "user"; content: string }[];
   budget: { estimated_input: number; bytes_per_token: number; reserved: number | null; window: number | null };
 }
 interface ObservedRound { round_id: string; events: { event_id: string; speaker_id: string; content: string }[] }
-type GroupRequest = { type: "request"; payload: object; context: GroupContextSnapshot; budget: Budget };
+type GroupRequest = { type: "request"; payload: object; context: GroupContextSnapshot | IsolatedContext; budget: Budget };
 type GroupEventStream =
   | GroupRequest
+  | { type: "request"; context_mode: "isolated" }
   | { type: "progress"; api_calls: number; round_api_calls?: number }
-  | { type: "done"; round: GroupRound; generation: GenerationSummary }
+  | { type: "done"; round: GroupRound; generation: GenerationSummary | null; visibility_restricted?: boolean }
   | { type: "error"; stage: string; message: string; api_calls: number };
 interface InspectorLayer { name: string; messages: { role: string; content: string }[] }
 type Session = SoloSession | GroupSession;
@@ -183,6 +189,8 @@ const generationMode = get<HTMLSelectElement>("generation-mode");
 const roundSpeaker = get<HTMLSelectElement>("round-speaker");
 const generateSequential = get<HTMLButtonElement>("generate-sequential");
 const closeRound = get<HTMLButtonElement>("close-round");
+const playerObservers = get<HTMLFieldSetElement>("player-observers");
+const npcObservers = get<HTMLFieldSetElement>("npc-observers");
 const contextPreviewPanel = get<HTMLDetailsElement>("context-preview-panel");
 const contextPreviewForm = get<HTMLFormElement>("context-preview-form");
 const contextPreviewNpc = get<HTMLSelectElement>("context-preview-npc");
@@ -231,8 +239,8 @@ function syncContextPreview(group: GroupSession | null) {
     .map(member => [member.character_id, member.name]));
   previewOptions(contextPreviewRound, group.rounds.map(round => [round.id, `Round ${round.position + 1}`]),
     group.rounds.find(round => round.state === "open")?.id ?? group.rounds.at(-1)?.id);
-  contextPreviewNpc.disabled = busy;
-  contextPreviewRound.disabled = busy;
+  contextPreviewNpc.disabled = busy || !contextPreviewNpc.options.length;
+  contextPreviewRound.disabled = busy || !contextPreviewRound.options.length;
   get<HTMLButtonElement>("context-preview-submit").disabled = busy || !contextPreviewNpc.value || !contextPreviewRound.value;
   get("context-preview-empty").hidden = !!contextPreviewRound.value;
 }
@@ -257,6 +265,7 @@ function syncControls() {
   const group = session?.mode === "group" ? session : null;
   syncContextPreview(group);
   const sequential = group?.generation_mode === "sequential";
+  const isolated = group?.context_mode === "isolated";
   const open = sequential ? openGroupRound() : undefined;
   const restricted = !!group?.visibility_restricted;
   const historyToggle = get<HTMLInputElement>("authoritative-history");
@@ -265,8 +274,8 @@ function syncControls() {
   get("history-view-description").textContent = authoritativeHistory
     ? "Debug · Hiển thị cả Event người chơi không quan sát."
     : "Góc nhìn người chơi.";
-  get("visibility-block").hidden = !restricted;
-  generationMode.value = group?.generation_mode ?? "batch";
+  get("visibility-block").hidden = !restricted || isolated;
+  generationMode.value = isolated ? "isolated" : group?.generation_mode ?? "batch";
   generationMode.disabled = busy || !!open;
   get("generation-mode-field").hidden = !group;
   get("sequential-controls").hidden = !open;
@@ -280,8 +289,24 @@ function syncControls() {
   regenerate.disabled = send.disabled || !solo?.turns.length;
   message.disabled = busy || !session;
   roundSpeaker.disabled = busy;
-  generateSequential.disabled = busy || !open || !roundSpeaker.value || !config.settings || restricted;
+  playerObservers.hidden = !isolated || !!open;
+  npcObservers.hidden = !isolated || !open;
+  syncObservers(playerObservers, "player");
+  syncObservers(npcObservers, roundSpeaker.value);
+  generateSequential.disabled = busy || !open || !roundSpeaker.value || !config.settings || (restricted && !isolated);
   closeRound.disabled = busy || !open;
+}
+
+function syncObservers(field: HTMLFieldSetElement, speakerId: string) {
+  for (const checkbox of field.querySelectorAll<HTMLInputElement>("input")) {
+    const speaker = checkbox.value === speakerId;
+    if (speaker) checkbox.checked = true;
+    checkbox.disabled = busy || speaker;
+  }
+}
+
+function observerIds(field: HTMLFieldSetElement) {
+  return Array.from(field.querySelectorAll<HTMLInputElement>("input:checked"), checkbox => checkbox.value);
 }
 
 function renderNpcs() {
@@ -371,7 +396,7 @@ function inspectGroup(payload: object, budget: Budget, snapshot: GroupContextSna
     `Lần gọi API: ${summary.api_calls}`, `Micro-turn: ${summary.micro_turn_count}`,
     `Model yêu cầu: ${summary.requested_model}`,
   ] : [];
-  renderInspector(payload, budget, layers, summary && { ...summary, model: summary.returned_model }, metrics);
+  renderInspector(payload, budget, layers, summary && { ...summary, model: summary.returned_model ?? null }, metrics);
 }
 
 function renderInspector(
@@ -522,10 +547,10 @@ function renderGroupHistory(group: GroupSession) {
       }
       const generation = event.generation_id && byId.get(event.generation_id);
       if (generation) {
-        article.append(
-          element("p", `Độ trễ ${generation.latency_ms} ms · ${usageText(generation.usage)}`, "muted"),
-          generationButton(generation.id),
-        );
+        article.append(element("p", `Độ trễ ${generation.latency_ms} ms · ${usageText(generation.usage)}`, "muted"));
+        if (generation.context_mode !== "isolated" || authoritativeHistory) {
+          article.append(generationButton(generation.id));
+        }
       }
       section.append(article);
     }
@@ -554,7 +579,7 @@ function generationButton(generationId: string) {
   view.type = "button";
   view.onclick = () => void withBusy(async () => {
     const snapshot = await api<GenerationSnapshot>(historyPath(`${sessionPath()}/generations/${generationId}`));
-    inspectGroup(snapshot.request, snapshot.budget, snapshot.context, snapshot);
+    inspectGroupRequest(snapshot.request, snapshot.budget, snapshot.context, snapshot, snapshot.event);
     get("generation-output-body").textContent = snapshot.raw_visible_output;
     get("generation-output").hidden = false;
     get<HTMLDetailsElement>("request-panel").open = true;
@@ -575,6 +600,17 @@ function renderParticipants(group: GroupSession | null) {
   roundSpeaker.replaceChildren(...(group?.participants ?? [])
     .filter(member => member.character_id !== "player")
     .map(member => new Option(member.name, member.character_id)));
+  for (const field of [playerObservers, npcObservers]) {
+    field.querySelector(".observer-options")?.replaceChildren(...(group?.participants ?? []).map(member => {
+      const label = element("label", "", "check");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.value = member.character_id;
+      checkbox.checked = true;
+      label.append(checkbox, document.createTextNode(member.name));
+      return label;
+    }));
+  }
   for (const member of group?.participants ?? []) {
     const player = member.character_id === "player";
     roster.append(element("li", player ? `${member.name} (người chơi)` : member.name, "muted"));
@@ -620,14 +656,12 @@ function clearInspector() {
   requestMeta.textContent = "Chưa có lượt inference.";
 }
 
-function renderContextPreview(result: CharacterContextPreview) {
-  const { context, messages, budget } = result;
+function isolatedLayers(context: IsolatedContext): [string, string][] {
   const { selected_npc_id, sources, public_roster, protocol, history, current_round, current_user_input } = context;
   const selected = public_roster.find(member => member.character_id === selected_npc_id);
-  const format = new Intl.NumberFormat("vi-VN");
-  const factor = new Intl.NumberFormat("vi-VN", { maximumSignificantDigits: 17 });
   const json = (value: unknown) => JSON.stringify(value, null, 2);
-  const layers = [
+  return [
+    ["NPC được chọn", `${selected?.name ?? selected_npc_id} (${selected_npc_id})`],
     ["Character Card riêng", sources.character_card],
     ["Danh tính công khai", json(public_roster)],
     ["Group System Prompt", sources.system_prompt],
@@ -638,14 +672,39 @@ function renderContextPreview(result: CharacterContextPreview) {
     ["Event History đã lọc", json(history)],
     ["Projection Round hiện tại", current_round ? json(current_round) : "Round này không có Event được quan sát."],
     ["Current User Input", current_user_input ?? "NPC không quan sát được Player Event của Round này."],
-    ["Messages hoàn chỉnh", json(messages)],
   ];
+}
+
+function inspectGroupRequest(
+  payload: object, budget: Budget, context: GroupContextSnapshot | IsolatedContext,
+  summary?: GenerationSummary, generatedEvent?: GroupEvent,
+) {
+  if (!("selected_npc_id" in context)) {
+    inspectGroup(payload, budget, context, summary);
+    return;
+  }
+  const layers = isolatedLayers(context);
+  if (generatedEvent) layers.push(["Event và người quan sát", JSON.stringify(generatedEvent, null, 2)]);
+  const metrics = summary ? [
+    `Lần gọi API: ${summary.api_calls}`, `Micro-turn: ${summary.micro_turn_count}`,
+    `Model yêu cầu: ${summary.requested_model}`,
+  ] : [];
+  renderInspector(payload, budget, layers.map(([name, content]) => ({ name, messages: [{ role: "", content }] })),
+    summary && { ...summary, model: summary.returned_model ?? null }, ["Sequential cách ly · Debug", ...metrics]);
+}
+
+function renderContextPreview(result: CharacterContextPreview) {
+  const { context, messages, budget } = result;
+  const format = new Intl.NumberFormat("vi-VN");
+  const factor = new Intl.NumberFormat("vi-VN", { maximumSignificantDigits: 17 });
+  const [[, selected], ...layers] = isolatedLayers(context);
+  layers.push(["Messages hoàn chỉnh", JSON.stringify(messages, null, 2)]);
   const configured = budget.window !== null && budget.reserved !== null;
   const allowance = configured
     ? ` · Dự phòng ${format.format(budget.reserved!)} token · Context window ${format.format(budget.window!)} token`
     : " · Chưa có cấu hình giới hạn hoặc dự phòng.";
   contextPreviewResult.replaceChildren(
-    element("p", `NPC được chọn · ${selected?.name ?? selected_npc_id} (${selected_npc_id})`, "muted"),
+    element("p", `NPC được chọn · ${selected}`, "muted"),
     element("p", `Ước lượng input ${format.format(budget.estimated_input)} token · ${factor.format(budget.bytes_per_token)} byte/token${allowance}`, "muted"),
     ...layers.map(([label, text]) => {
       const detail = element("details", "", "context-layer");
@@ -772,8 +831,9 @@ async function runTurn(isRegenerate: boolean) {
         await runGroupTurn();
       } else if (!openGroupRound()) {
         const text = message.value;
+        const body = session.context_mode === "isolated" ? { text, observer_ids: observerIds(playerObservers) } : { text };
         await saveContextIfChanged();
-        displaySession(await api<GroupSession>(historyPath(sessionPath() + "/rounds"), "POST", { text }),
+        displaySession(await api<GroupSession>(historyPath(sessionPath() + "/rounds"), "POST", body),
           authoritativeHistory);
         showStatus(status, "Đã mở Round.");
         roundSpeaker.focus();
@@ -821,15 +881,22 @@ async function runGroupTurn(round?: GroupRound, speakerId?: string) {
   await saveContextIfChanged();
   if (session?.mode !== "group") return;
   const group = session;
+  const isolated = !!round && group.context_mode === "isolated";
   let dispatched: GroupRequest | undefined;
   let committed = false;
-  const path = round ? `${sessionPath()}/rounds/${round.id}/generations` : sessionPath() + "/turns";
-  const body = round ? { speaker_id: speakerId } : { text };
+  const path = round ? historyPath(`${sessionPath()}/rounds/${round.id}/generations`, isolated && authoritativeHistory)
+    : sessionPath() + "/turns";
+  const body = round ? { speaker_id: speakerId, ...(isolated && { observer_ids: observerIds(npcObservers) }) } : { text };
+  contextPreviewResult.replaceChildren();
   showStatus(status, round ? "Đang chuẩn bị lượt NPC…" : "Đang chuẩn bị batch…");
   await streamTurn<GroupEventStream>(body, event => {
     if (event.type === "request") {
-      dispatched = event;
-      inspectGroup(event.payload, event.budget, event.context);
+      if ("payload" in event) {
+        dispatched = event;
+        inspectGroupRequest(event.payload, event.budget, event.context);
+      } else {
+        clearInspector();
+      }
     } else if (event.type === "progress") {
       const current = round && group.rounds.find(item => item.id === round.id);
       if (current && event.round_api_calls !== undefined) {
@@ -846,11 +913,22 @@ async function runGroupTurn(round?: GroupRound, speakerId?: string) {
       const index = group.rounds.findIndex(item => item.id === event.round.id);
       if (index === -1) group.rounds.push(event.round);
       else group.rounds[index] = event.round;
+      if (event.visibility_restricted !== undefined) group.visibility_restricted = event.visibility_restricted;
       if (!round) message.value = "";
       renderHistory();
-      if (dispatched) inspectGroup(dispatched.payload, dispatched.budget, dispatched.context, event.generation);
+      if (dispatched && event.generation) {
+        const generated = isolated ? event.round.events.find(item => item.generation_id === event.generation?.id)
+          : undefined;
+        inspectGroupRequest(dispatched.payload, dispatched.budget, dispatched.context, event.generation, generated);
+        if (generated) {
+          get("generation-output-body").textContent = generated.content;
+          get("generation-output").hidden = false;
+        }
+      }
       const saved = round ? "Đã lưu micro-turn." : "Đã lưu Round.";
-      showStatus(status, `${saved} · ${event.generation.api_calls} lần gọi API · ${event.generation.micro_turn_count} micro-turn`);
+      showStatus(status, event.generation
+        ? `${saved} · ${event.generation.api_calls} lần gọi API · ${event.generation.micro_turn_count} micro-turn`
+        : "Đã lưu phản hồi. Nội dung chỉ hiển thị cho người quan sát.");
       history.lastElementChild?.scrollIntoView({ block: "nearest" });
     }
   }, path);
@@ -899,9 +977,15 @@ async function renderBaselines() {
 worldSelect.onchange = renderNpcs;
 get<HTMLInputElement>("authoritative-history").onchange = event => {
   const authoritative = (event.currentTarget as HTMLInputElement).checked;
-  if (!authoritative) contextPreviewResult.replaceChildren();
   void withBusy(async () => {
     if (session?.mode !== "group") return;
+    if (!authoritative) {
+      authoritativeHistory = false;
+      session = { ...session, rounds: [] };
+      syncContextPreview(session);
+      clearInspector();
+      renderHistory();
+    }
     session = await api<GroupSession>(historyPath(sessionPath(), authoritative));
     authoritativeHistory = authoritative;
     clearInspector();
@@ -928,12 +1012,15 @@ npcSelect.onchange = renderNpcSummary;
 sessionMode.onchange = renderSessionMode;
 closeSession.onclick = () => displaySession(null);
 generationMode.onchange = () => {
-  const mode = generationMode.value;
+  const selected = generationMode.value;
+  const context_mode = selected === "isolated" ? "isolated" : "full";
+  const mode = selected === "isolated" ? "sequential" : selected;
   void withBusy(async () => {
     if (session?.mode !== "group") return;
     await saveContextIfChanged();
-    session = await api<GroupSession>(historyPath(sessionPath() + "/generation-mode"), "PUT", { mode });
-    showStatus(status, `Đã chọn ${mode === "sequential" ? "Sequential" : "Batch"}.`);
+    session = await api<GroupSession>(historyPath(sessionPath() + "/generation-mode"), "PUT", { mode, context_mode });
+    const label = context_mode === "isolated" ? "Sequential cách ly" : mode === "sequential" ? "Sequential" : "Batch";
+    showStatus(status, `Đã chọn ${label}.`);
   });
 };
 roundSpeaker.onchange = syncControls;

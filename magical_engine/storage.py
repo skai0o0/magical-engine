@@ -128,6 +128,11 @@ class SessionStore:
             """)
             self._migrate_sequential(db)
             self._migrate_event_observers(db)
+            if not any(row["name"] == "context_mode" for row in db.execute("PRAGMA table_info(group_sessions)")):
+                db.execute("""
+                    ALTER TABLE group_sessions ADD COLUMN context_mode TEXT NOT NULL DEFAULT 'full'
+                    CHECK (context_mode = 'full' OR (context_mode = 'isolated' AND generation_mode = 'sequential'))
+                """)
 
     @staticmethod
     def _migrate_event_observers(db: sqlite3.Connection) -> None:
@@ -342,6 +347,7 @@ class SessionStore:
                     item["generations"] = []
             for row in db.execute("""
                 SELECT g.id, g.round_id, e.speaker_id,
+                       json_extract(g.snapshot, '$.context_mode') AS context_mode,
                        json_extract(g.snapshot, '$.usage') AS usage,
                        json_extract(g.snapshot, '$.latency_ms') AS latency_ms
                 FROM group_events AS e
@@ -352,6 +358,8 @@ class SessionStore:
                 ORDER BY r.position, e.sequence
             """, (session_id,)):
                 summary = dict(row)
+                if summary["context_mode"] is None:
+                    del summary["context_mode"]
                 summary["usage"] = json.loads(summary["usage"]) if summary["usage"] is not None else None
                 rounds[summary.pop("round_id")]["generations"].append(summary)
             return {**dict(session), "mode": "group", "context": json.loads(session["context"]),
@@ -385,19 +393,21 @@ class SessionStore:
             session_id, player_input, snapshot["micro_turns"], snapshot, legacy_scenario,
         )
 
-    def set_group_generation_mode(self, session_id: str, mode: str) -> bool:
+    def set_group_generation_mode(self, session_id: str, mode: str, context_mode: str = "full") -> bool:
         with closing(self.connect()) as db, db:
             cursor = db.execute("""
-                UPDATE group_sessions SET generation_mode = ? WHERE id = ?
+                UPDATE group_sessions SET generation_mode = ?, context_mode = ? WHERE id = ?
                 AND NOT EXISTS (SELECT 1 FROM group_rounds WHERE session_id = ? AND state = 'open')
-            """, (mode, session_id, session_id))
+            """, (mode, context_mode, session_id, session_id))
             return cursor.rowcount == 1
 
     def open_sequential_round(
-        self, session_id: str, player_input: str, *, player_observer_ids: list[str] | None = None,
+        self, session_id: str, player_input: str, *, context_mode: str = "full",
+        player_observer_ids: list[str] | None = None,
     ) -> None:
         self._write_group_round(
-            session_id, player_input, [], sequential=True, player_observer_ids=player_observer_ids,
+            session_id, player_input, [], sequential=True, context_mode=context_mode,
+            player_observer_ids=player_observer_ids,
         )
 
     def close_sequential_round(self, session_id: str, round_id: str) -> bool:
@@ -435,6 +445,8 @@ class SessionStore:
             """, (session_id, round_id, session_id, round_id)).fetchone()
             if row is None or row["next_sequence"] != sequence:
                 raise RoundConflict("Round đã thay đổi. Hãy mở lại phiên trước khi sinh phản hồi.")
+            if snapshot.get("context_mode") == "isolated":
+                snapshot = {**snapshot, "event": event}
             self._insert_generation(db, session_id, round_id, snapshot, legacy_scenario)
             self._insert_group_events(db, session_id, round_id, [event])
         return event
@@ -459,9 +471,13 @@ class SessionStore:
                 return None
             snapshot = json.loads(row["snapshot"])
             if observer_id is not None:
+                if snapshot.get("context_mode") == "isolated":
+                    return None
                 context = snapshot.get("context", {})
                 rounds = context.get("history", []) + [context.get("current_round") or {}]
-                referenced = {event["id"] for round_ in rounds for event in round_.get("events", [])}
+                referenced = {event.get("event_id", event.get("id"))
+                              for round_ in rounds for event in round_.get("events", [])}
+                referenced.discard(None)
                 if referenced:
                     unseen = db.execute("""
                         SELECT e.id FROM group_events AS e WHERE e.session_id = ? AND NOT EXISTS (
@@ -476,7 +492,7 @@ class SessionStore:
     def _write_group_round(
         self, session_id: str, player_input: str, micro_turns: list[dict],
         snapshot: dict | None = None, legacy_scenario: str | None = None,
-        *, sequential: bool = False, player_observer_ids: list[str] | None = None,
+        *, sequential: bool = False, context_mode: str = "full", player_observer_ids: list[str] | None = None,
     ) -> dict:
         round_id = str(uuid4())
         generation_id = snapshot["id"] if snapshot is not None else None
@@ -492,12 +508,13 @@ class SessionStore:
             mode, state = ("sequential", "open") if sequential else ("batch", "closed")
             if sequential or snapshot is not None:
                 group = db.execute("""
-                    SELECT generation_mode, EXISTS (
+                    SELECT generation_mode, context_mode, EXISTS (
                         SELECT 1 FROM group_rounds WHERE session_id = ? AND state = 'open'
                     ) AS already_open
                     FROM group_sessions WHERE id = ?
                 """, (session_id, session_id)).fetchone()
-                if group is None or group["generation_mode"] != mode or group["already_open"]:
+                if (group is None or group["generation_mode"] != mode or group["already_open"]
+                        or group["context_mode"] != context_mode):
                     raise RoundConflict("Chế độ phiên hoặc trạng thái Round đã thay đổi.")
             position = db.execute("""
                 INSERT INTO group_rounds (id, session_id, position, generation_mode, state)

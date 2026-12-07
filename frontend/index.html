@@ -44,7 +44,11 @@
           <p id="thread-subtitle" class="muted">Chọn một nhân vật để bắt đầu.</p>
           <div id="generation-mode-field" class="field" hidden>
             <label for="generation-mode">Chế độ sinh phản hồi</label>
-            <select id="generation-mode"><option value="batch">Batch</option><option value="sequential">Sequential</option></select>
+            <select id="generation-mode">
+              <option value="batch">Batch</option>
+              <option value="sequential">Sequential (đầy đủ)</option>
+              <option value="isolated">Sequential (cách ly)</option>
+            </select>
           </div>
           <div id="group-roster" hidden>
             <h2>Nhân vật tham gia</h2>
@@ -67,6 +71,10 @@
           <div id="sequential-controls" hidden>
             <label for="round-speaker">NPC phản hồi tiếp theo</label>
             <select id="round-speaker"></select>
+            <fieldset id="npc-observers" hidden>
+              <legend>Người quan sát NPC Event</legend>
+              <div class="observer-options"></div>
+            </fieldset>
             <div class="composer-actions">
               <button id="close-round" type="button" class="outline">Kết thúc Round</button>
               <button id="generate-sequential" type="button" class="primary">Sinh phản hồi</button>
@@ -77,6 +85,10 @@
               <label for="message">Lượt của bạn</label>
               <textarea id="message" rows="3" required placeholder="Nhân vật của bạn nói hoặc làm gì?"></textarea>
             </div>
+            <fieldset id="player-observers" hidden>
+              <legend>Người quan sát Player Event</legend>
+              <div class="observer-options"></div>
+            </fieldset>
             <div class="composer-actions">
               <button id="regenerate" type="button" class="outline" disabled>Tạo lại phản hồi</button>
               <button id="send" type="submit" class="primary" disabled>Gửi lượt</button>

@@ -74,3 +74,11 @@ Mỗi projection dùng Card riêng của NPC được chọn, roster công khai 
 Messages gồm một `system` chứa nguồn văn bản và một `user` vận chuyển dữ liệu JSON. `speaker_id` trong JSON chỉ người thực sự phát biểu. Player Event chỉ có mặt nếu NPC quan sát được. Projection phục vụ preview có ngân sách ước lượng trong debug. Luồng inference hiện tại giữ nguyên và vẫn chặn phiên có Event riêng tư.
 
 Giữ yêu cầu Python 3.12+. `storage.py` hoãn đánh giá annotation để tránh xung đột tên với `SessionStore.list()`. 109 ca hồi quy đạt trên 3.12.10 và 3.14.10. [Báo cáo QA L2.4.2](acceptance/L2.4.2-character-context-isolation.md)
+
+## D-011 · Sequential dùng context cách ly
+
+**Trạng thái:** Thiết kế công bố tại `f395b0f`. Implementation đã kiểm thử offline, chờ Technical Advisor review và Muse AI kiểm thử WebUI.
+
+Lưu `context_mode` trên Group Session với mặc định `full`. Chỉ Sequential được chọn `isolated`. Một Round mở khóa cả hai lựa chọn. Khi Isolated Sequential dispatch, cùng assembler và protocol phục vụ preview và inference. Observer đầu ra được kiểm tra trước dispatch và lưu cùng Event, link Observer và snapshot trong transaction hiện có.
+
+Ngay cả khi Player quan sát NPC Event, snapshot cách ly vẫn chỉ đọc được trong debug vì context đầu vào có thể chứa Card riêng và Event Player chưa quan sát. NDJSON Player View chỉ báo mode ở request, lọc Round ở done và trả `generation: null` cho Event đầu ra bị ẩn. Lịch sử đang hiển thị và inspector được xóa ngay khi rời debug trước khi tải projection của Player. [Đặc tả L2.4.3](specs/L2.4.3-perception-aware-generation.md)

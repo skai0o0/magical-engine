@@ -109,6 +109,9 @@ dialog::backdrop { background: #17241d80; }
 dialog h2 { font-size: 1.2rem; margin-bottom: .9rem; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; }
 .check { display: flex; align-items: center; gap: .45rem; }
+.composer fieldset { min-width: 0; margin: .65rem 0; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: 6px; }
+.observer-options { display: flex; flex-wrap: wrap; gap: .35rem .8rem; }
+.observer-options .check { margin: 0; }
 .baseline-entry { margin: .5rem 0; padding: .55rem 0; border-top: 1px solid var(--line); }
 .export { padding-left: 0; color: var(--green); display: inline-flex; align-items: center; }
 @media (max-width: 1050px) {

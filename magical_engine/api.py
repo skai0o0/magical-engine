@@ -78,14 +78,17 @@ class TurnInput(Input):
 
 class GenerationModeEdit(Input):
     mode: Literal["batch", "sequential"]
+    context_mode: Literal["full", "isolated"] = "full"
 
 
 class RoundInput(Input):
     text: str
+    observer_ids: list[str] | None = None
 
 
 class SpeakerInput(Input):
     speaker_id: str
+    observer_ids: list[str] | None = None
 
 
 class Approval(Input):
@@ -138,7 +141,7 @@ def create_app(
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.4.2", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.4.3", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -253,13 +256,15 @@ def create_app(
         request: Request, session_id: UUID, input: GenerationModeEdit, view: HistoryView = "player",
     ):
         return session_view(
-            get_engine(request).set_generation_mode(str(session_id), input.mode), authoritative=view == "authoritative",
+            get_engine(request).set_generation_mode(str(session_id), input.mode, input.context_mode),
+            authoritative=view == "authoritative",
         )
 
     @app.post("/api/sessions/{session_id}/rounds", status_code=201)
     async def open_round(request: Request, session_id: UUID, input: RoundInput, view: HistoryView = "player"):
         return session_view(
-            get_engine(request).open_round(str(session_id), input.text), authoritative=view == "authoritative",
+            get_engine(request).open_round(str(session_id), input.text, input.observer_ids),
+            authoritative=view == "authoritative",
         )
 
     @app.post("/api/sessions/{session_id}/rounds/{round_id}/close")
@@ -269,10 +274,14 @@ def create_app(
         )
 
     @app.post("/api/sessions/{session_id}/rounds/{round_id}/generations", response_class=StreamingResponse)
-    async def generate_sequential(request: Request, session_id: UUID, round_id: UUID, input: SpeakerInput):
+    async def generate_sequential(
+        request: Request, session_id: UUID, round_id: UUID, input: SpeakerInput, view: HistoryView = "player",
+    ):
         engine = get_engine(request)
         engine.check_idle(str(session_id))
-        return turn_response(engine.run_sequential_turn(str(session_id), str(round_id), input.speaker_id), "sequential")
+        return turn_response(engine.run_sequential_turn(
+            str(session_id), str(round_id), input.speaker_id, input.observer_ids, authoritative=view == "authoritative",
+        ), "sequential")
 
     @app.post("/api/sessions/{session_id}/turns", response_class=StreamingResponse)
     async def send_turn(request: Request, session_id: UUID, input: TurnInput):

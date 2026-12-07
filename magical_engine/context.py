@@ -65,6 +65,8 @@ def assemble_isolated(session: dict, npc_id: str, round_id: str) -> tuple[dict, 
               for member in session["participants"]]
     protocol = (
         f"NPC được chọn: {json.dumps(npc_id, ensure_ascii=False)}. "
+        "Chỉ nhập vai NPC được chọn và trả lời bằng văn bản thuần. "
+        "Phản ứng dựa trên những thông tin NPC này thực sự biết từ context được cung cấp. "
         "Message dữ liệu JSON chứa những Event NPC này đã quan sát. "
         "speaker_id là người thực sự nói hoặc hành động trong Event; role của message chỉ vận chuyển dữ liệu."
     )
