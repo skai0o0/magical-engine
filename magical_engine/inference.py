@@ -30,7 +30,7 @@ class OpenAICompatible:
         return request
 
     async def events(
-        self, config: ProviderConfig, payload: dict, key: str | None
+        self, config: ProviderConfig, payload: dict, key: str | None, *, strict_completion: bool = False
     ) -> AsyncIterator[dict]:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
@@ -52,11 +52,14 @@ class OpenAICompatible:
                                 raise InferenceError("Provider từ chối vì vượt giới hạn context.")
                         raise InferenceError(f"Provider trả lỗi HTTP {response.status_code}.")
                     if config.streaming:
-                        async for event in self.stream_events(response):
+                        async for event in self.stream_events(response, strict_completion=strict_completion):
                             yield event
                     else:
                         await response.aread()
-                        yield self.parse_event(response.json(), streaming=False)
+                        event = self.parse_event(response.json(), streaming=False, strict_completion=strict_completion)
+                        if strict_completion and event.get("finish_reason") != "stop":
+                            raise InferenceError("Provider chưa xác nhận kết thúc batch bằng finish_reason=stop.")
+                        yield event
         except (TimeoutError, httpx.TimeoutException):
             raise InferenceError("Inference quá thời gian chờ.") from None
         except (httpx.HTTPError, httpx.InvalidURL):
@@ -64,7 +67,9 @@ class OpenAICompatible:
         except (TypeError, ValueError):
             raise InferenceError("Provider trả dữ liệu inference không hợp lệ.") from None
 
-    async def stream_events(self, response: httpx.Response) -> AsyncIterator[dict]:
+    async def stream_events(
+        self, response: httpx.Response, *, strict_completion: bool = False,
+    ) -> AsyncIterator[dict]:
         if "text/event-stream" not in response.headers.get("content-type", "").lower():
             raise InferenceError("Provider không trả stream SSE.")
         data: list[str] = []
@@ -76,26 +81,36 @@ class OpenAICompatible:
                 packet = "\n".join(data)
                 data.clear()
                 if packet == "[DONE]":
+                    if strict_completion and not finished:
+                        raise InferenceError("Stream kết thúc với [DONE] nhưng thiếu finish_reason=stop.")
                     return
-                event = self.parse_event(json.loads(packet), streaming=True)
+                event = self.parse_event(json.loads(packet), streaming=True, strict_completion=strict_completion)
+                if strict_completion and finished and ("text" in event or "finish_reason" in event):
+                    raise InferenceError("Provider gửi thêm nội dung sau khi batch đã kết thúc.")
                 finished = finished or bool(event.get("finish_reason"))
                 yield event
         if data:
             packet = "\n".join(data)
             if packet == "[DONE]":
+                if strict_completion and not finished:
+                    raise InferenceError("Stream kết thúc với [DONE] nhưng thiếu finish_reason=stop.")
                 return
-            event = self.parse_event(json.loads(packet), streaming=True)
+            event = self.parse_event(json.loads(packet), streaming=True, strict_completion=strict_completion)
             finished = finished or bool(event.get("finish_reason"))
             yield event
+        if strict_completion:
+            raise InferenceError("Stream bị ngắt trước khi provider gửi [DONE].")
         if not finished:
             raise InferenceError("Stream bị ngắt trước khi provider hoàn thành câu trả lời.")
 
     @staticmethod
-    def parse_event(raw: Any, *, streaming: bool) -> dict:
+    def parse_event(raw: Any, *, streaming: bool, strict_completion: bool = False) -> dict:
         if not isinstance(raw, dict):
             raise InferenceError("Provider trả dữ liệu inference không hợp lệ.")
         if raw.get("error"):
             raise InferenceError("Provider báo lỗi trong phản hồi inference.")
+        if strict_completion and raw.get("refusal"):
+            raise InferenceError("Provider từ chối tạo batch.")
         choices = raw.get("choices")
         if not isinstance(choices, list) or (not streaming and not choices):
             raise InferenceError("Provider không trả câu trả lời hợp lệ.")
@@ -122,11 +137,24 @@ class OpenAICompatible:
         if not isinstance(choice, dict):
             raise InferenceError("Provider trả lựa chọn không hợp lệ.")
         reason = choice.get("finish_reason")
+        message = choice.get("delta" if streaming else "message")
+        if strict_completion:
+            if len(choices) != 1 or choice.get("index", 0) != 0:
+                raise InferenceError("Batch yêu cầu đúng một lựa chọn từ provider.")
+            if choice.get("refusal") or (isinstance(message, dict) and message.get("refusal")):
+                raise InferenceError("Provider từ chối tạo batch.")
+            if isinstance(message, dict) and (message.get("tool_calls") or message.get("function_call")):
+                raise InferenceError("Provider trả tool call thay cho batch.")
+            if reason == "length":
+                raise InferenceError("Provider đã chạm giới hạn output, batch bị cắt.")
+            if reason == "content_filter":
+                raise InferenceError("Provider dừng batch do bộ lọc nội dung.")
+            if reason is not None and reason != "stop":
+                raise InferenceError("Provider trả trạng thái kết thúc batch không được hỗ trợ.")
         if isinstance(reason, str):
             if reason in ("error", "content_filter", "tool_calls", "function_call"):
                 raise InferenceError("Provider dừng lượt mà không hoàn thành lời nhập vai.")
             event["finish_reason"] = reason
-        message = choice.get("delta" if streaming else "message")
         if isinstance(message, dict) and isinstance(message.get("content"), str):
             event["text"] = message["content"]
         return event

@@ -16,6 +16,7 @@ class ProviderConfig(BaseModel):
     model: str = Field(min_length=1)
     context_window: int = Field(gt=0)
     max_output_tokens: int = Field(gt=0)
+    max_batch_micro_turns: int = Field(default=8, strict=True, gt=0)
     bytes_per_token: float = Field(default=3.0, strict=True, gt=0, allow_inf_nan=False)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)

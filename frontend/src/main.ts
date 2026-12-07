@@ -34,12 +34,43 @@ interface Turn extends ContextSnapshot {
 interface SoloSession extends SoloEntry { context: SessionContext; turns: Turn[] }
 interface Participant { character_id: string; name: string; card: string | null }
 interface GroupEvent { id: string; sequence: number; speaker_id: string; content: string; generation_id: string | null }
+interface GroupRound { id: string; position: number; generation_id: string | null; events: GroupEvent[] }
 interface GroupSession extends SessionIdentity {
   mode: "group";
   context: SharedContext;
   participants: Participant[];
-  rounds: { id: string; position: number; events: GroupEvent[] }[];
+  rounds: GroupRound[];
+  uses_solo_prompt: boolean;
 }
+interface GroupContextSnapshot {
+  sources: SharedContext;
+  protocol: string;
+  roster: { speaker_id: string; name: string; card: string }[];
+  history: GroupRound[];
+  user_input: string;
+}
+interface GenerationSummary {
+  id: string;
+  requested_model: string;
+  returned_model: string | null;
+  usage: Record<string, number> | null;
+  latency_ms: number;
+  api_calls: number;
+  micro_turn_count: number;
+}
+interface GenerationSnapshot extends GenerationSummary {
+  context: GroupContextSnapshot;
+  request: object;
+  budget: Budget;
+  raw_visible_output: string;
+}
+type GroupRequest = { type: "request"; payload: object; context: GroupContextSnapshot; budget: Budget };
+type GroupEventStream =
+  | GroupRequest
+  | { type: "progress"; api_calls: number }
+  | { type: "done"; round: GroupRound; generation: GenerationSummary }
+  | { type: "error"; stage: string; message: string; api_calls: number };
+interface InspectorLayer { name: string; messages: { role: string; content: string }[] }
 type Session = SoloSession | GroupSession;
 interface Baseline { id: string; npc_id: string; comment: string; approved_at: string }
 interface Config {
@@ -142,15 +173,15 @@ function syncControls() {
     control.disabled = busy || worlds.length === 0;
   }
   npcSelect.disabled ||= sessionMode.value === "group";
-  for (const control of document.querySelectorAll<HTMLButtonElement>(".session-button, .approve")) {
+  for (const control of document.querySelectorAll<HTMLButtonElement>(".session-button, .approve, .generation-inspect")) {
     control.disabled = busy;
   }
   get<HTMLButtonElement>("open-config").disabled = busy;
   closeSession.disabled = busy;
   const solo = session?.mode === "group" ? null : session;
-  send.disabled = busy || !solo || !config.settings;
+  send.disabled = busy || !session || !config.settings;
   regenerate.disabled = send.disabled || !solo?.turns.length;
-  message.disabled = busy || !solo;
+  message.disabled = busy || !session;
 }
 
 function renderNpcs() {
@@ -199,8 +230,7 @@ function renderSessions() {
 
 function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, turn?: Turn) {
   const { sources, history, user_input } = snapshot;
-  const encoder = new TextEncoder();
-  const layers: { name: string; messages: { role: string; content: string }[] }[] = [
+  const layers: InspectorLayer[] = [
     { name: "System Prompt", messages: [{ role: "", content: sources.system_prompt }] },
     { name: "Character Card", messages: [{ role: "", content: sources.character_card }] },
     { name: "User Persona", messages: [{ role: "", content: sources.user_persona }] },
@@ -211,6 +241,39 @@ function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, tur
     { name: "Conversation History", messages: history },
     { name: "Current User Input", messages: [{ role: "", content: user_input }] },
   ];
+  renderInspector(payload, budget, layers, turn,
+    turn?.raw_response.finish_reason === "length" ? ["Provider đã chạm giới hạn output."] : []);
+}
+
+function inspectGroup(payload: object, budget: Budget, snapshot: GroupContextSnapshot, summary?: GenerationSummary) {
+  const { sources, protocol, roster, history, user_input } = snapshot;
+  const text = (name: string, content: string): InspectorLayer => ({ name, messages: [{ role: "", content }] });
+  const layers: InspectorLayer[] = [
+    text("Group System Prompt", sources.system_prompt),
+    text("Batch Protocol", protocol),
+    { name: "Character Cards", messages: roster.map(npc => ({
+      role: `${npc.name} (${npc.speaker_id})`, content: npc.card,
+    })) },
+    text("User Persona", sources.user_persona),
+    text("World Context", sources.world_context),
+    text("Scenario", sources.scenario),
+    { name: "Event History", messages: history.flatMap(round => round.events.map(event => ({
+      role: `Round ${round.position + 1} · ${event.speaker_id}`, content: event.content,
+    }))) },
+    text("Current User Input", user_input),
+  ];
+  const metrics = summary ? [
+    `Lần gọi API: ${summary.api_calls}`, `Micro-turn: ${summary.micro_turn_count}`,
+    `Model yêu cầu: ${summary.requested_model}`,
+  ] : [];
+  renderInspector(payload, budget, layers, summary && { ...summary, model: summary.returned_model }, metrics);
+}
+
+function renderInspector(
+  payload: object, budget: Budget, layers: InspectorLayer[],
+  turn?: Pick<Turn, "latency_ms" | "usage" | "model">, metrics: string[] = [],
+) {
+  const encoder = new TextEncoder();
   requestLayers.replaceChildren();
   for (const layer of layers) {
     const bytes = layer.messages.reduce((sum, item) => sum + encoder.encode(item.content).length, 0);
@@ -237,6 +300,7 @@ function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, tur
     `Input ước lượng trước inference: ${number.format(budget.estimated_input)} token`,
     `Hệ số: ${factor.format(budget.bytes_per_token ?? 1)} byte/token`,
     `Context window: ${number.format(budget.window)} token`,
+    ...metrics,
   ];
   if (budget.output_reserved === undefined) {
     details.push(`Dự phòng output và reasoning: ${number.format(budget.reserved)} token`);
@@ -256,11 +320,12 @@ function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, tur
     if (usage?.reasoning_tokens !== undefined) details.push(`Reasoning: ${number.format(usage.reasoning_tokens)}`);
     if (usage?.total_tokens !== undefined) details.push(`Tổng: ${number.format(usage.total_tokens)}`);
     details.push(`Độ trễ ${turn.latency_ms} ms`, `Model thực tế: ${turn.model ?? "Provider chưa cung cấp"}`);
-    if (turn.raw_response.finish_reason === "length") details.push("Provider đã chạm giới hạn output.");
   }
   requestMeta.textContent = details.join(" · ");
   requestBody.textContent = JSON.stringify(payload, null, 2);
   requestJson.hidden = false;
+  get("generation-output").hidden = true;
+  get("generation-output-body").textContent = "";
 }
 
 function textMessage(author: string, text: string, className = "") {
@@ -327,6 +392,23 @@ function renderGroupHistory(group: GroupSession) {
         event.speaker_id === "player" ? "user" : "",
       ));
     }
+    const generationId = round.generation_id;
+    if (generationId) {
+      const actions = element("div", "", "message-actions");
+      const view = element("button", "Xem lần sinh", "text-button generation-inspect");
+      view.type = "button";
+      view.onclick = () => void withBusy(async () => {
+        const snapshot = await api<GenerationSnapshot>(`${sessionPath()}/generations/${generationId}`);
+        inspectGroup(snapshot.request, snapshot.budget, snapshot.context, snapshot);
+        get("generation-output-body").textContent = snapshot.raw_visible_output;
+        get("generation-output").hidden = false;
+        get<HTMLDetailsElement>("request-panel").open = true;
+        requestMeta.tabIndex = -1;
+        requestMeta.focus();
+      });
+      actions.append(view);
+      section.append(actions);
+    }
     history.append(section);
   }
 }
@@ -382,9 +464,9 @@ function displaySession(next: Session | null) {
   closeSession.hidden = !next;
   get("context-empty").hidden = !!next;
   get("solo-card").hidden = !!group;
-  get("request-panel").hidden = !!group;
-  get("group-inference-note").hidden = !group;
-  get("message-field").hidden = !!group;
+  get("system-prompt-label").textContent = group ? "Group System Prompt" : "System Prompt";
+  get("reset-system-prompt").textContent = group ? "Khôi phục Group System Prompt" : "Khôi phục prompt mặc định";
+  get("solo-prompt-notice").hidden = !group?.uses_solo_prompt;
   systemPrompt.value = next?.context.system_prompt ?? "";
   characterCard.value = solo?.context.character_card ?? "";
   userPersona.value = next?.context.user_persona ?? "";
@@ -393,6 +475,8 @@ function displaySession(next: Session | null) {
   requestJson.hidden = true;
   requestLayers.replaceChildren();
   requestBody.textContent = "";
+  get("generation-output").hidden = true;
+  get("generation-output-body").textContent = "";
   requestMeta.textContent = "Chưa có lượt inference.";
   const last = solo?.turns.at(-1);
   if (last) inspect(last.request, last.budget, last, last);
@@ -401,7 +485,7 @@ function displaySession(next: Session | null) {
   renderHistory();
   renderSessions();
   syncControls();
-  showStatus(status, solo && !config.settings ? "Hãy lưu cấu hình inference trước khi gửi." : "");
+  showStatus(status, next && !config.settings ? "Hãy lưu cấu hình inference trước khi gửi." : "");
 }
 
 async function withBusy(action: () => Promise<void>) {
@@ -440,14 +524,20 @@ async function saveContextIfChanged() {
   if (!session) return;
   const previous = session.context;
   const shared = contextFields(previous);
-  const edits = session.mode === "group" ? shared
-    : { ...shared, character_card: editedField(characterCard, session.context.character_card) };
+  if (session.mode === "group") {
+    const changes = Object.fromEntries((Object.keys(shared) as (keyof SharedContext)[])
+      .filter(key => shared[key] !== previous[key]).map(key => [key, shared[key]]));
+    if (Object.keys(changes).length) session = await api<GroupSession>(sessionPath() + "/context", "PUT", changes);
+    get("solo-prompt-notice").hidden = session.mode !== "group" || !session.uses_solo_prompt;
+    return;
+  }
+  const edits = { ...shared, character_card: editedField(characterCard, session.context.character_card) };
   if (Object.entries(edits).some(([key, value]) => value !== previous[key as keyof SharedContext])) {
     session = await api<Session>(sessionPath() + "/context", "PUT", edits);
   }
 }
 
-async function streamTurn(body: object, onEvent: (event: TurnEvent) => void) {
+async function streamTurn<T>(body: object, onEvent: (event: T) => void) {
   const response = await request(sessionPath() + "/turns", "POST", body);
   if (!response.body) throw new Error("Trình duyệt không đọc được phản hồi.");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -460,10 +550,10 @@ async function streamTurn(body: object, onEvent: (event: TurnEvent) => void) {
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
       for (const line of lines) {
-        if (line.trim()) onEvent(JSON.parse(line) as TurnEvent);
+        if (line.trim()) onEvent(JSON.parse(line) as T);
       }
     }
-    if (buffer.trim()) onEvent(JSON.parse(buffer) as TurnEvent);
+    if (buffer.trim()) onEvent(JSON.parse(buffer) as T);
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -472,7 +562,11 @@ async function streamTurn(body: object, onEvent: (event: TurnEvent) => void) {
 
 async function runTurn(isRegenerate: boolean) {
   await withBusy(async () => {
-    if (!session || session.mode === "group") return;
+    if (!session) return;
+    if (session.mode === "group") {
+      if (!isRegenerate) await runGroupTurn();
+      return;
+    }
     const last = session.turns.at(-1);
     const text = message.value;
     if (isRegenerate && !last) return;
@@ -483,7 +577,7 @@ async function runTurn(isRegenerate: boolean) {
     pendingTurn.replaceChildren(preview);
     showStatus(status, isRegenerate ? "Đang tạo lại phản hồi…" : "Đang chờ phản hồi…");
     try {
-      await streamTurn(isRegenerate ? { regenerate_id: last?.id } : { text }, event => {
+      await streamTurn<TurnEvent>(isRegenerate ? { regenerate_id: last?.id } : { text }, event => {
         if (event.type === "request") inspect(event.payload, event.budget, event);
         if (event.type === "delta") {
           output += event.text;
@@ -507,6 +601,36 @@ async function runTurn(isRegenerate: boolean) {
       pendingTurn.replaceChildren();
     }
   });
+}
+
+async function runGroupTurn() {
+  const text = message.value;
+  await saveContextIfChanged();
+  if (session?.mode !== "group") return;
+  const group = session;
+  let dispatched: GroupRequest | undefined;
+  let committed = false;
+  showStatus(status, "Đang chuẩn bị batch…");
+  await streamTurn<GroupEventStream>({ text }, event => {
+    if (event.type === "request") {
+      dispatched = event;
+      inspectGroup(event.payload, event.budget, event.context);
+    } else if (event.type === "progress") {
+      showStatus(status, `Đang sinh batch… · ${event.api_calls} lần gọi API`);
+    } else if (event.type === "error") {
+      const label = event.stage === "validation" ? "Batch không hợp lệ. " : "";
+      throw new Error(`${label}${event.message} · ${event.api_calls} lần gọi API`);
+    } else {
+      committed = true;
+      group.rounds.push(event.round);
+      message.value = "";
+      renderHistory();
+      if (dispatched) inspectGroup(dispatched.payload, dispatched.budget, dispatched.context, event.generation);
+      showStatus(status, `Đã lưu Round. · ${event.generation.api_calls} lần gọi API · ${event.generation.micro_turn_count} micro-turn`);
+      history.lastElementChild?.scrollIntoView({ block: "nearest" });
+    }
+  });
+  if (!committed) throw new Error("Luồng batch đã ngắt. Mở lại phiên để kiểm tra Round trước khi gửi lại.");
 }
 
 function configField(name: string) {
@@ -580,7 +704,8 @@ contextForm.onsubmit = event => {
 };
 get<HTMLButtonElement>("reset-system-prompt").onclick = () => {
   void withBusy(async () => {
-    const defaults = await api<{ system_prompt: string }>("/api/context-defaults");
+    const query = session?.mode === "group" ? "?mode=group" : "";
+    const defaults = await api<{ system_prompt: string }>(`/api/context-defaults${query}`);
     systemPrompt.value = defaults.system_prompt;
     showStatus(status, "Đã điền prompt mặc định. Chọn Lưu và áp dụng cho phiên để lưu.");
   });
@@ -622,6 +747,7 @@ configForm.onsubmit = async event => {
       model: configField("model").value,
       context_window: numeric("context_window"),
       max_output_tokens: numeric("max_output_tokens"),
+      max_batch_micro_turns: numeric("max_batch_micro_turns"),
       bytes_per_token: bytesPerToken,
       temperature: numeric("temperature"),
       top_p: numeric("top_p"),

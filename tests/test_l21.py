@@ -98,7 +98,7 @@ def test_group_rejects_invalid_participants(tmp_path, npc_ids, status):
         assert client.get("/api/sessions").json() == []
 
 
-def test_group_routes_block_inference_and_invalid_card_edits(tmp_path):
+def test_group_routes_block_regenerate_and_invalid_card_edits(tmp_path):
     with local_client(tmp_path) as client:
         group = create_group(client, ["khanh", "ha"])
         path = f"/api/sessions/{group['id']}"
@@ -107,9 +107,8 @@ def test_group_routes_block_inference_and_invalid_card_edits(tmp_path):
             "model": "fixture", "context_window": 20000, "max_output_tokens": 64,
         })
         assert config.is_success
-        for action in ({"text": "Chào."}, {"regenerate_id": str(uuid4())}):
-            response = client.post(path + "/turns", json=action)
-            assert response.status_code == 409 and "L2.2" in response.json()["detail"]
+        response = client.post(path + "/turns", json={"regenerate_id": str(uuid4())})
+        assert response.status_code == 409 and "L2.2" in response.json()["detail"]
         assert client.put(path + "/context", json={"character_card": "Sai chỗ."}).status_code == 422
         for character in ("phuc", "player", "unknown"):
             assert client.put(path + f"/characters/{character}/card", json={"card": "❌"}).status_code == 404

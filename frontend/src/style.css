@@ -42,7 +42,6 @@ body { margin: 0; min-width: 320px; }
 #group-npc-options, .event-round { display: grid; gap: .55rem; }
 .event-round { border-top: 1px solid var(--line); padding-top: .7rem; }
 .event-round h2 { font-size: .84rem; color: var(--muted); }
-#group-inference-note:not([hidden]) { margin-bottom: .65rem; }
 .history { flex: 1; display: flex; flex-direction: column; gap: 1.25rem; }
 .composer { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); }
 .composer-actions, .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; margin-top: .55rem; }

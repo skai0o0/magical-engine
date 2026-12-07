@@ -75,6 +75,50 @@ class SessionStore:
                         (sequence > 0 AND speaker_id <> 'player')
                     )
                 );
+                CREATE TABLE IF NOT EXISTS group_generations (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    session_id TEXT NOT NULL,
+                    round_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    snapshot TEXT NOT NULL,
+                    FOREIGN KEY (session_id, round_id) REFERENCES group_rounds(session_id, id)
+                );
+                CREATE INDEX IF NOT EXISTS group_generations_by_round
+                    ON group_generations(session_id, round_id);
+                CREATE INDEX IF NOT EXISTS group_events_by_generation
+                    ON group_events(generation_id) WHERE generation_id IS NOT NULL;
+                CREATE TRIGGER IF NOT EXISTS group_event_generation_insert
+                BEFORE INSERT ON group_events
+                WHEN EXISTS (
+                    SELECT 1 FROM group_generations AS g WHERE g.id = NEW.generation_id
+                    AND (g.session_id <> NEW.session_id OR g.round_id <> NEW.round_id)
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'Event generation must belong to the same session and round');
+                END;
+                CREATE TRIGGER IF NOT EXISTS group_event_generation_update
+                BEFORE UPDATE OF generation_id, session_id, round_id ON group_events
+                WHEN EXISTS (
+                    SELECT 1 FROM group_generations AS g WHERE g.id = NEW.generation_id
+                    AND (g.session_id <> NEW.session_id OR g.round_id <> NEW.round_id)
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'Event generation must belong to the same session and round');
+                END;
+                CREATE TRIGGER IF NOT EXISTS group_generation_event_insert
+                BEFORE INSERT ON group_generations
+                WHEN EXISTS (
+                    SELECT 1 FROM group_events AS e WHERE e.generation_id = NEW.id
+                    AND (e.session_id <> NEW.session_id OR e.round_id <> NEW.round_id)
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'Generation must belong to the same session and round as its events');
+                END;
+                CREATE TRIGGER IF NOT EXISTS group_generation_identity_update
+                BEFORE UPDATE OF id, session_id, round_id ON group_generations
+                BEGIN
+                    SELECT RAISE(ABORT, 'Generation identity is immutable');
+                END;
                 COMMIT;
             """)
 
@@ -175,7 +219,12 @@ class SessionStore:
             rounds = {
                 row["id"]: {**dict(row), "events": []}
                 for row in db.execute("""
-                    SELECT id, position FROM group_rounds WHERE session_id = ? ORDER BY position
+                    SELECT r.id, r.position, (
+                        SELECT g.id FROM group_generations AS g
+                        WHERE g.session_id = r.session_id AND g.round_id = r.id
+                        ORDER BY g.rowid DESC LIMIT 1
+                    ) AS generation_id
+                    FROM group_rounds AS r WHERE r.session_id = ? ORDER BY r.position
                 """, (session_id,))
             }
             for event in db.execute("""
@@ -204,24 +253,63 @@ class SessionStore:
             return cursor.rowcount == 1
 
     def append_group_round(self, session_id: str, player_input: str, micro_turns: list[dict]) -> str:
+        return self._write_group_round(session_id, player_input, micro_turns)["id"]
+
+    def append_group_batch(
+        self, session_id: str, player_input: str, snapshot: dict, legacy_scenario: str | None,
+    ) -> dict:
+        return self._write_group_round(
+            session_id, player_input, snapshot["micro_turns"], snapshot, legacy_scenario,
+        )
+
+    def get_group_generation(self, session_id: str, generation_id: str) -> dict | None:
+        with closing(self.connect()) as db:
+            row = db.execute("""
+                SELECT round_id, snapshot FROM group_generations WHERE session_id = ? AND id = ?
+            """, (session_id, generation_id)).fetchone()
+            if row is None:
+                return None
+            return {**json.loads(row["snapshot"]), "round_id": row["round_id"]}
+
+    def _write_group_round(
+        self, session_id: str, player_input: str, micro_turns: list[dict],
+        snapshot: dict | None = None, legacy_scenario: str | None = None,
+    ) -> dict:
         round_id = str(uuid4())
-        events = [{"speaker_id": "player", "content": player_input}, *micro_turns]
+        generation_id = snapshot["id"] if snapshot is not None else None
+        events = [{"id": str(uuid4()), "sequence": 0, "speaker_id": "player", "content": player_input,
+                   "generation_id": None}]
+        events.extend({
+            "id": str(uuid4()), "sequence": sequence, "speaker_id": event["speaker_id"],
+            "content": event["content"], "generation_id": generation_id or event.get("generation_id"),
+        } for sequence, event in enumerate(micro_turns, start=1))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""
+            position = db.execute("""
                 INSERT INTO group_rounds (id, session_id, position)
                 SELECT ?, ?, COALESCE(MAX(position) + 1, 0)
                 FROM group_rounds WHERE session_id = ?
-            """, (round_id, session_id, session_id))
+                RETURNING position
+            """, (round_id, session_id, session_id)).fetchone()["position"]
+            if snapshot is not None:
+                db.execute("""
+                    INSERT INTO group_generations (id, session_id, round_id, created_at, snapshot)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (generation_id, session_id, round_id, snapshot["created_at"], encode(snapshot)))
+                if legacy_scenario is not None:
+                    db.execute("""
+                        UPDATE group_sessions SET context = json_patch(context, ?)
+                        WHERE id = ? AND json_extract(context, '$.scenario') = ?
+                    """, (encode({"scenario": snapshot["context"]["sources"]["scenario"]}),
+                          session_id, legacy_scenario))
             db.executemany("""
                 INSERT INTO group_events (id, round_id, session_id, sequence, speaker_id, content, generation_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (
-                (str(uuid4()), round_id, session_id, sequence, event["speaker_id"],
-                 event["content"], event.get("generation_id"))
-                for sequence, event in enumerate(events)
+                (event["id"], round_id, session_id, event["sequence"], event["speaker_id"],
+                 event["content"], event["generation_id"]) for event in events
             ))
-        return round_id
+        return {"id": round_id, "position": position, "generation_id": generation_id, "events": events}
 
 
 class BaselineStore:

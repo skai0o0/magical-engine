@@ -42,3 +42,9 @@ Engine ước lượng input bằng `64 + sum(16 + ceil(utf8_bytes / bytes_per_t
 **Trạng thái:** Advisor đã review thiết kế tại `8361759`. Nem duyệt schema bổ sung, hợp đồng API và tiêu chí nghiệm thu L2.1.
 
 Dùng bốn bảng SQLite bổ sung cho phiên nhóm, thành viên, Round và Event. Các bảng L1 tiếp tục phục vụ phiên 1-1. Event dùng ID người nói và vị trí trong Round. Composite FK kiểm tra Round và người nói thuộc cùng Session. Ràng buộc deferred yêu cầu event đầu của người chơi tồn tại khi transaction ghi Round commit. Card và Scenario mặc định của nhóm có dữ liệu riêng để bảo toàn bộ Card L1 đã dùng cho nghiệm thu. Sử dụng fixture offline để kiểm tra nhiều Micro-turn trong L2.1.
+
+## D-007 · Batch Generation và điều kiện commit
+
+**Trạng thái:** Advisor đã review tại `e4b42cb`. Nem duyệt thiết kế, API, persistence, streaming và tiêu chí L2.2.
+
+Mỗi lượt group dùng một request Chat Completions với JSON prompt-only và kiểm tra toàn batch phía server. `max_batch_micro_turns` mặc định 8. Group System Prompt và Batch Protocol hiển thị thành hai lớp độc lập. Điều kiện provider hoàn thành của group là HTTP response đầy đủ và `finish_reason="stop"` với JSON thường, hoặc cả `stop` và `[DONE]` với SSE. Sau kiểm tra hoàn thành và hợp đồng JSON, một transaction ghi Round, Player Event, NPC Events và một Generation Snapshot. UI hiển thị Micro-turn sau khi commit. Giữ hành vi inference L1 và hoãn regenerate của group.

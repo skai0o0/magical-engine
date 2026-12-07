@@ -1,3 +1,4 @@
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -5,13 +6,14 @@ from time import perf_counter
 from uuid import uuid4
 
 from . import __version__
+from .batch import BatchOutputError, assemble_group, parse_batch
 from .config import ConfigStore
 from .context import assemble, estimate_input, world_layers
 from .contracts import InferenceError, InferenceProvider
 from .storage import BaselineStore, SessionStore
 
 INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
-GROUP_INFERENCE_PENDING = "Phiên nhóm sẽ hỗ trợ generation từ L2.2."
+GROUP_REGENERATE_UNAVAILABLE = "L2.2 chưa hỗ trợ tạo lại phản hồi của phiên nhóm."
 
 
 def now() -> str:
@@ -38,9 +40,11 @@ class Roleplay:
     def __init__(
         self, world: dict, default_system_prompt: str, sessions: SessionStore, baselines: BaselineStore,
         config: ConfigStore, providers: dict[str, InferenceProvider], group_setup: dict,
+        default_group_prompt: str,
     ):
         self.world = world
         self.group_setup = group_setup
+        self.default_group_prompt = default_group_prompt
         self.default_system_prompt = default_system_prompt
         self.sessions = sessions
         self.baselines = baselines
@@ -72,21 +76,26 @@ class Roleplay:
         cards = self.group_setup["cards"]
         if any(npc_id not in npcs or npc_id not in cards for npc_id in npc_ids):
             raise LocalError("Không tìm thấy NPC trong thế giới của phiên nhóm.", 404)
-        context = {
-            "system_prompt": self.default_system_prompt,
-            "user_persona": self.world["user_persona"],
-            "world_context": "\n\n".join((self.world["description"], *self.world["locations"])),
-            "scenario": self.group_setup["scenario"],
-        }
         participants = [
             {"character_id": "player", "name": self.group_setup["player_name"], "card": None},
             *({"character_id": npc_id, "name": npcs[npc_id]["name"], "card": cards[npc_id]}
               for npc_id in npc_ids),
         ]
+        context = {
+            "system_prompt": self.default_group_prompt,
+            "user_persona": self.world["user_persona"],
+            "world_context": "\n\n".join((self.world["description"], *self.world["locations"])),
+            "scenario": self.group_scenario(participants),
+        }
         session = {"id": str(uuid4()), "world_id": world_id, "created_at": now(), "mode": "group",
-                   "context": context, "participants": participants, "rounds": []}
+                   "context": context, "participants": participants, "rounds": [],
+                   "uses_solo_prompt": False}
         self.sessions.create_group(session)
         return session
+
+    def group_scenario(self, participants: list[dict]) -> str:
+        names = ", ".join(member["name"] for member in participants)
+        return f"{self.group_setup['scenario_body']} Những người có mặt dưới mái hiên: {names}."
 
     def list_sessions(self) -> list[dict]:
         return sorted(self.sessions.list() + self.sessions.list_groups(),
@@ -98,6 +107,10 @@ class Roleplay:
             group = self.sessions.get_group(session_id)
             if group is None:
                 raise LocalError("Không tìm thấy phiên.", 404)
+            context = group["context"]
+            if context["scenario"] == self.group_setup["scenario"]:
+                context["scenario"] = self.group_scenario(group["participants"])
+            group["uses_solo_prompt"] = context["system_prompt"] == self.default_system_prompt
             return group
         context = session["context"]
         if "scenario" not in context:
@@ -124,14 +137,17 @@ class Roleplay:
         return session
 
     def save_group_card(self, session_id: str, character_id: str, card: str) -> dict:
+        self.check_idle(session_id)
         self.check_secrets(card)
         if not self.sessions.save_group_card(session_id, character_id, card):
             raise LocalError("Không tìm thấy NPC trong phiên nhóm.", 404)
         return {"character_id": character_id, "card": card}
 
-    def check_inference_mode(self, session_id: str) -> None:
-        if self.sessions.is_group(session_id):
-            raise LocalError(GROUP_INFERENCE_PENDING, 409)
+    def get_generation(self, session_id: str, generation_id: str) -> dict:
+        generation = self.sessions.get_group_generation(session_id, generation_id)
+        if generation is None:
+            raise LocalError("Không tìm thấy Generation trong phiên.", 404)
+        return generation
 
     def check_idle(self, session_id: str) -> None:
         if session_id in self.active_sessions:
@@ -158,7 +174,12 @@ class Roleplay:
     ) -> AsyncIterator[dict]:
         session = self.get_session(session_id)
         if session.get("mode") == "group":
-            raise LocalError(GROUP_INFERENCE_PENDING, 409)
+            if regenerate_id is not None:
+                raise LocalError(GROUP_REGENERATE_UNAVAILABLE, 409)
+            async with aclosing(self._infer_group(session, user_input)) as events:
+                async for event in events:
+                    yield event
+            return
         turns = session["turns"]
         last = turns[-1] if turns else None
         if regenerate_id is not None:
@@ -244,7 +265,7 @@ class Roleplay:
             "id": str(uuid4()), "created_at": now(), "engine_version": __version__,
             **context_snapshot,
             "request": payload, "budget": budget, "provider": config.provider,
-            "parameters": config.model_dump(exclude={"base_url"}),
+            "parameters": config.model_dump(exclude={"base_url", "max_batch_micro_turns"}),
             "model": metadata.get("model"), "usage": metadata.get("usage"),
             "latency_ms": round((perf_counter() - started) * 1000),
             "raw_response": {**metadata, "content": text}, "response": text,
@@ -256,8 +277,96 @@ class Roleplay:
             raise LocalError("Phiên đã thay đổi. Hãy mở lại trước khi gửi.", 409)
         yield {"type": "done", "turn": turn}
 
+    async def _infer_group(self, session: dict, user_input: str | None) -> AsyncIterator[dict]:
+        stage = "preflight"
+        api_calls = 0
+        try:
+            if not user_input or not user_input.strip():
+                raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
+            try:
+                config = self.config.load()
+            except (OSError, ValueError):
+                raise LocalError("Cấu hình inference cục bộ không hợp lệ.") from None
+            if config is None:
+                raise LocalError("Hãy lưu cấu hình inference trước khi gửi.")
+            key = self.config.key(config.provider)
+            if config.provider == "openrouter" and not key:
+                raise LocalError("Cần đặt OPENROUTER_API_KEY phía server để dùng OpenRouter.")
+
+            context, messages = assemble_group(session, user_input, config.max_batch_micro_turns)
+            self.check_secrets(context)
+            estimate = estimate_input(messages, config.bytes_per_token)
+            budget = {
+                "estimated_input": estimate, "bytes_per_token": config.bytes_per_token,
+                "reserved": config.reserved_tokens, "output_reserved": config.max_output_tokens,
+                "reasoning_reserved": config.reserved_reasoning_tokens, "window": config.context_window,
+            }
+            if estimate + config.reserved_tokens > config.context_window:
+                raise LocalError(
+                    f"Vượt ngân sách context ước lượng: {estimate} token input + "
+                    f"{config.reserved_tokens} token dự phòng > cửa sổ {config.context_window}.", 422,
+                )
+            adapter = self.providers[config.provider]
+            payload = adapter.payload(config, messages)
+            self.check_secrets(payload)
+            yield {"type": "request", "payload": payload, "context": context, "budget": budget}
+
+            stage = "provider"
+            api_calls = 1
+            yield {"type": "progress", "api_calls": api_calls}
+            started = perf_counter()
+            chunks = []
+            metadata = {}
+            usage = {}
+            async with aclosing(adapter.events(config, payload, key, strict_completion=True)) as events:
+                async for event in events:
+                    chunks.append(event.pop("text", ""))
+                    usage.update(event.pop("usage", {}))
+                    metadata.update(event)
+            latency_ms = round((perf_counter() - started) * 1000)
+            if metadata.get("finish_reason") != "stop":
+                raise InferenceError("Provider chưa xác nhận kết thúc batch bằng finish_reason=stop.")
+
+            stage = "validation"
+            raw_output = "".join(chunks)
+            self.check_secrets(raw_output)
+            allowed = {npc["speaker_id"] for npc in context["roster"]}
+            micro_turns = parse_batch(raw_output, allowed, config.max_batch_micro_turns)
+            if any(marker in text.lower() for marker in INLINE_REASONING_MARKERS
+                   for text in (raw_output, *(turn["content"] for turn in micro_turns))):
+                raise BatchOutputError("Provider gửi reasoning trong nội dung batch.")
+            snapshot = {
+                "id": str(uuid4()), "created_at": now(), "schema_version": 1, "engine_version": __version__,
+                "context": context, "request": payload, "budget": budget, "provider": config.provider,
+                "requested_model": config.model, "returned_model": metadata.get("model"),
+                "finish_reason": metadata["finish_reason"],
+                "parameters": config.model_dump(exclude={"base_url"}),
+                "raw_visible_output": raw_output, "micro_turns": micro_turns, "usage": usage or None,
+                "latency_ms": latency_ms, "api_calls": api_calls, "micro_turn_count": len(micro_turns),
+            }
+            self.check_secrets(snapshot)
+
+            stage = "commit"
+            round_ = self.sessions.append_group_batch(
+                session["id"], user_input, snapshot, self.group_setup["scenario"],
+            )
+            summary = {field: snapshot[field] for field in (
+                "id", "requested_model", "returned_model", "usage", "latency_ms", "api_calls", "micro_turn_count",
+            )}
+            yield {"type": "done", "round": round_, "generation": summary}
+        except (BatchOutputError, InferenceError, LocalError, sqlite3.Error, OSError, UnicodeError) as error:
+            if isinstance(error, (sqlite3.Error, OSError)):
+                message = "Không thể lưu batch vào phiên. Lịch sử chưa được thay đổi."
+            elif isinstance(error, UnicodeError):
+                message = "Batch chứa Unicode không hợp lệ."
+            else:
+                message = str(error)
+            yield {"type": "error", "stage": stage, "code": f"batch_{stage}_failed",
+                   "message": message, "api_calls": api_calls}
+
     def approve(self, session_id: str, turn_id: str, comment: str) -> dict:
-        self.check_inference_mode(session_id)
+        if self.sessions.is_group(session_id):
+            raise LocalError("L2.2 chưa hỗ trợ Golden Baseline cho phiên nhóm.", 409)
         session = self.get_session(session_id)
         turn = next((item for item in session["turns"] if item["id"] == turn_id), None)
         if turn is None:

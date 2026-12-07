@@ -12,5 +12,5 @@ class InferenceProvider(Protocol):
     def payload(self, config: ProviderConfig, messages: list[dict]) -> dict: ...
 
     def events(
-        self, config: ProviderConfig, payload: dict, key: str | None
+        self, config: ProviderConfig, payload: dict, key: str | None, *, strict_completion: bool = False
     ) -> AsyncIterator[dict]: ...

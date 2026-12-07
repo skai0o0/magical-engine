@@ -17,7 +17,7 @@ from starlette.staticfiles import StaticFiles
 
 from .config import ConfigStore, ProviderConfig
 from .contracts import InferenceError
-from .core import LocalError, Roleplay
+from .core import GROUP_REGENERATE_UNAVAILABLE, LocalError, Roleplay
 from .inference import OpenAICompatible, OpenRouter
 from .storage import BaselineStore, SessionStore
 
@@ -91,6 +91,7 @@ def create_app(
         world = json.loads((ROOT / "data" / "campus.json").read_text(encoding="utf-8"))
         group_setup = json.loads((ROOT / "data" / "campus_group.json").read_text(encoding="utf-8"))
         system_prompt = (ROOT / "data" / "system_prompt.txt").read_text(encoding="utf-8")
+        group_prompt = (ROOT / "data" / "group_system_prompt.txt").read_text(encoding="utf-8")
         # HTTP log lines contain complete endpoint URLs. Never log outbound requests.
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -99,11 +100,11 @@ def create_app(
                 world, system_prompt, SessionStore(data_dir / "sessions.sqlite3"),
                 BaselineStore(data_dir / "baselines"), ConfigStore(data_dir / "inference.json"),
                 {"openai-compatible": OpenAICompatible(client), "openrouter": OpenRouter(client)},
-                group_setup,
+                group_setup, group_prompt,
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.1", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.2", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -173,8 +174,9 @@ def create_app(
         return get_engine(request).list_sessions()
 
     @app.get("/api/context-defaults")
-    async def context_defaults(request: Request):
-        return {"system_prompt": get_engine(request).default_system_prompt}
+    async def context_defaults(request: Request, mode: Literal["solo", "group"] = "solo"):
+        engine = get_engine(request)
+        return {"system_prompt": engine.default_group_prompt if mode == "group" else engine.default_system_prompt}
 
     @app.post("/api/sessions", status_code=201)
     async def new_session(request: Request, input: SessionInput):
@@ -195,10 +197,18 @@ def create_app(
     async def edit_card(request: Request, session_id: UUID, character_id: str, input: CardEdit):
         return get_engine(request).save_group_card(str(session_id), character_id, input.card)
 
+    @app.get("/api/sessions/{session_id}/generations/{generation_id}")
+    async def read_generation(request: Request, session_id: UUID, generation_id: UUID):
+        return get_engine(request).get_generation(str(session_id), str(generation_id))
+
     @app.post("/api/sessions/{session_id}/turns", response_class=StreamingResponse)
     async def send_turn(request: Request, session_id: UUID, input: TurnInput):
         engine = get_engine(request)
-        engine.check_inference_mode(str(session_id))
+        group = engine.sessions.is_group(str(session_id))
+        if group:
+            if input.regenerate_id is not None:
+                raise LocalError(GROUP_REGENERATE_UNAVAILABLE, 409)
+            engine.check_idle(str(session_id))
         regenerate = str(input.regenerate_id) if input.regenerate_id else None
 
         async def stream() -> AsyncIterator[str]:
@@ -207,9 +217,17 @@ def create_app(
                     async for event in events:
                         yield json.dumps(event, ensure_ascii=False) + "\n"
             except (LocalError, InferenceError) as error:
-                yield json.dumps({"type": "error", "message": str(error)}) + "\n"
+                event = {"type": "error", "message": str(error)}
+                if group:
+                    event.update(stage="preflight", code="batch_preflight_failed", api_calls=0)
+                yield json.dumps(event) + "\n"
             except (OSError, sqlite3.Error):
-                yield json.dumps({"type": "error", "message": "Không thể lưu lượt vào phiên."}) + "\n"
+                event = {"type": "error", "message": "Không thể đọc hoặc ghi dữ liệu của phiên."} if group else {
+                    "type": "error", "message": "Không thể lưu lượt vào phiên.",
+                }
+                if group:
+                    event.update(stage="preflight", code="batch_preflight_failed", api_calls=0)
+                yield json.dumps(event) + "\n"
 
         return StreamingResponse(stream(), media_type="application/x-ndjson")
 
