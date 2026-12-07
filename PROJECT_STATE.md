@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L2.4.2 — Character Context Isolation · Technical Advisor và Muse AI đã nghiệm thu kỹ thuật** |
+| Level hiện tại | **L2.4.3 — Perception-aware Generation · Công bố thiết kế** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -16,5 +16,7 @@
 | L2.3 | Thiết kế tại `897c574`, implementation tại `6644ce4`. Nem đã trực tiếp playtest Gemma và nghiệm thu Sequential. Đã lưu baseline nghiên cứu cục bộ cho Round được nghiệm thu. Xem [đặc tả](specs/L2.3-sequential-generation.md) và [kết quả nghiệm thu](acceptance/L2.3-sequential-generation.md) |
 | L2.4.1 | Advisor đã review và chấp nhận implementation tại `21956c1`. 105 ca Pytest, frontend build và Chromium offline đạt. Xem [đặc tả](specs/L2.4.1-event-visibility.md) và [kết quả kiểm thử](acceptance/L2.4.1-event-visibility.md) |
 | L2.4.2 | Technical Advisor và Muse AI nghiệm thu tại `0ccf544`. Muse báo 38/38 WebUI, 92/92 kiểm tra bổ sung và 109/109 hồi quy đạt. Đã sửa lỗi import Python 3.12 và chạy 109 ca trên cả 3.12 và 3.14. Xem [đặc tả](specs/L2.4.2-character-context-isolation.md) và [báo cáo QA](acceptance/L2.4.2-character-context-isolation.md) |
+
+| L2.4.3 | [Đặc tả](specs/L2.4.3-perception-aware-generation.md) và [tiêu chí nghiệm thu](acceptance/L2.4.3-perception-aware-generation.md) cho Isolated Sequential và gán Observer qua WebUI |
 
 Golden Baseline L1 và baseline nghiên cứu L2.3 được lưu cục bộ.
