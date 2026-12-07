@@ -5,8 +5,11 @@ from contextlib import aclosing
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from magical_engine.api import create_app
+from magical_engine.config import ProviderConfig
+from magical_engine.context import estimate_input
 from magical_engine.core import LocalError
 from magical_engine.storage import BaselineStore
 
@@ -164,10 +167,18 @@ def test_budget_before_network_and_provider_context_error(tmp_path):
                     reasoning_reserve=100)
         assert "Vượt ngân sách" in send(client, session["id"], text="hé")[0]["message"]
         assert len(calls) == 1
+        save_config(client, context_window=estimate + 400, output_includes_reasoning=False,
+                    reasoning_reserve=100)
+        exact = send(client, session["id"], text="hé")[0]["budget"]
+        assert exact == {"estimated_input": estimate, "bytes_per_token": 3,
+                         "reserved": 400, "output_reserved": 300,
+                         "reasoning_reserved": 100, "window": estimate + 400}
         save_config(client, context_window=estimate + 300, output_includes_reasoning=True,
                     reasoning_reserve=100)
-        assert send(client, session["id"], text="hé")[0]["type"] == "request"
-        assert len(calls) == 2
+        exact = send(client, session["id"], text="hé")[0]["budget"]
+        assert exact["reserved"] == exact["output_reserved"] == 300
+        assert exact["reasoning_reserved"] == 0
+        assert len(calls) == 3
         assert not client.get(path).json()["turns"]
 
 
@@ -409,3 +420,81 @@ def test_legacy_session_context_and_request_are_preserved(tmp_path):
         replay, _ = send(client, session_id, regenerate_id=first["id"])
         assert replay["payload"] == first["request"]
         assert replay["sources"] == merged
+
+
+@pytest.mark.parametrize(("content", "bytes_count", "estimate_at_three"), [
+    ("Hello", 5, 82),
+    ("Tiếng Việt", 14, 85),
+    ("漢é", 5, 82),
+    ("👩‍🚀", 11, 84),
+    ("", 0, 80),
+])
+def test_utf8_estimator_with_old_and_default_ratios(content, bytes_count, estimate_at_three):
+    messages = [{"role": "user", "content": content}]
+    assert estimate_input(messages, 1.0) == 80 + bytes_count
+    assert estimate_input(messages, 3.0) == estimate_at_three
+
+
+def test_estimator_rounds_per_message_and_handles_finite_ratio_extremes():
+    messages = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    assert estimate_input(messages, 3.0) == 98
+    assert estimate_input([{"content": "123456"}], 1.2) == 85
+    assert estimate_input(messages, 5e-324) == 96 + 4 * 10**323
+
+
+@pytest.mark.parametrize("invalid", [0, -1, float("inf"), float("-inf"), float("nan"), True, "3"])
+def test_rejects_invalid_bytes_per_token(invalid):
+    with pytest.raises(ValidationError, match="bytes_per_token"):
+        ProviderConfig.model_validate({**PROVIDER, "bytes_per_token": invalid})
+
+
+def test_legacy_config_defaults_to_three_without_rewriting_file(tmp_path):
+    config_file = tmp_path / "inference.json"
+    original = json.dumps(PROVIDER).encode()
+    config_file.write_bytes(original)
+    with open_client(tmp_path, lambda _request: completion("Chào.")) as client:
+        settings = client.get("/api/config").json()["settings"]
+        assert settings["bytes_per_token"] == 3.0
+        assert config_file.read_bytes() == original
+        assert save_config(client, bytes_per_token=2.5)["settings"]["bytes_per_token"] == 2.5
+    with open_client(tmp_path, lambda _request: completion("Chào.")) as client:
+        assert client.get("/api/config").json()["settings"]["bytes_per_token"] == 2.5
+
+
+def test_ratio_affects_only_budget_and_keeps_baseline_during_regenerate(tmp_path):
+    outbound = []
+
+    def provider(request):
+        outbound.append(request.content)
+        return completion("  Chào! 👋  ")
+
+    with open_client(tmp_path, provider) as client:
+        save_config(client, bytes_per_token=1.0)
+        session_id = create_session(client)["id"]
+        dispatched, done = send(client, session_id, text="  Xin chào! Hello 👩‍🚀\n")
+        old = done["turn"]
+        assert old["budget"] == dispatched["budget"]
+        assert old["budget"]["bytes_per_token"] == 1
+        expected = 64 + sum(16 + len(item["content"].encode("utf-8"))
+                            for item in dispatched["payload"]["messages"])
+        assert old["budget"]["estimated_input"] == expected
+        baseline = client.post(f"/api/sessions/{session_id}/baselines", json={
+            "turn_id": old["id"], "comment": "Bản trước khi đổi hệ số.",
+        }).json()
+        baseline_path = f"/api/baselines/{baseline['id']}"
+        frozen = client.get(baseline_path).content
+
+        save_config(client, bytes_per_token=3.0)
+        dispatched, done = send(client, session_id, regenerate_id=old["id"])
+        new = done["turn"]
+        assert new["budget"] == dispatched["budget"]
+        assert new["budget"]["bytes_per_token"] == 3.0
+        assert new["budget"]["estimated_input"] < expected
+        assert old["request"] == new["request"]
+        assert outbound[0] == outbound[1]
+        assert len(outbound) == 2
+        assert client.get(baseline_path).content == frozen
+
+    with open_client(tmp_path, provider) as client:
+        assert client.get(f"/api/sessions/{session_id}").json()["turns"] == [new]
+        assert client.get(baseline_path).content == frozen

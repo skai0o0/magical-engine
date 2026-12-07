@@ -138,12 +138,19 @@ class Roleplay:
 
         messages = last["request"]["messages"] if regenerate_id is not None else assemble(sources, history, user_input)
         self.check_secrets(messages)
-        estimate = estimate_input(messages)
-        budget = {"estimated_input": estimate, "reserved": config.reserved_tokens,
-                  "window": config.context_window}
+        estimate = estimate_input(messages, config.bytes_per_token)
+        budget = {
+            "estimated_input": estimate,
+            "bytes_per_token": config.bytes_per_token,
+            "reserved": config.reserved_tokens,
+            "output_reserved": config.max_output_tokens,
+            "reasoning_reserved": config.reserved_reasoning_tokens,
+            "window": config.context_window,
+        }
         if estimate + config.reserved_tokens > config.context_window:
             raise LocalError(
-                f"Vượt ngân sách context ước lượng: {estimate} đơn vị input theo byte UTF-8 và định dạng + "
+                f"Vượt ngân sách context ước lượng: {estimate} token input "
+                f"(hệ số {config.bytes_per_token} byte/token) + "
                 f"{config.reserved_tokens} token dự phòng > cửa sổ {config.context_window}. "
                 "Hãy mở phiên mới hoặc chọn context window phù hợp với server.", 422,
             )

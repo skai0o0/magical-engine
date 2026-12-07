@@ -11,7 +11,14 @@ interface ContextSnapshot {
   history: { role: string; content: string }[];
   user_input: string;
 }
-interface Budget { estimated_input: number; reserved: number; window: number }
+interface Budget {
+  estimated_input: number;
+  reserved: number;
+  window: number;
+  bytes_per_token?: number;
+  output_reserved?: number;
+  reasoning_reserved?: number;
+}
 interface Turn extends ContextSnapshot {
   id: string;
   response: string;
@@ -167,10 +174,8 @@ function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, tur
     { name: "Current User Input", messages: [{ role: "", content: user_input }] },
   ];
   requestLayers.replaceChildren();
-  let layerTotal = 0;
   for (const layer of layers) {
     const bytes = layer.messages.reduce((sum, item) => sum + encoder.encode(item.content).length, 0);
-    layerTotal += bytes;
     const section = element("details", "", "context-layer");
     section.append(element("summary", `${layer.name} · ${bytes.toLocaleString("vi-VN")} byte`));
     if (!layer.messages.length) {
@@ -189,20 +194,30 @@ function inspect(payload: object, budget: Budget, snapshot: ContextSnapshot, tur
     requestLayers.append(section);
   }
   const number = new Intl.NumberFormat("vi-VN");
+  const factor = new Intl.NumberFormat("vi-VN", { maximumSignificantDigits: 17 });
   const details = [
-    `Ước lượng input: ${number.format(budget.estimated_input)} đơn vị theo UTF-8, gồm ${number.format(layerTotal)} byte nguồn và ${number.format(budget.estimated_input - layerTotal)} định dạng`,
-    `Dự phòng: ${number.format(budget.reserved)} token / cửa sổ ${number.format(budget.window)}`,
+    `Input ước lượng trước inference: ${number.format(budget.estimated_input)} token`,
+    `Hệ số: ${factor.format(budget.bytes_per_token ?? 1)} byte/token`,
+    `Context window: ${number.format(budget.window)} token`,
   ];
+  if (budget.output_reserved === undefined) {
+    details.push(`Dự phòng output và reasoning: ${number.format(budget.reserved)} token`);
+  } else {
+    details.push(`Dự phòng output: ${number.format(budget.output_reserved)} token`);
+    if (budget.reasoning_reserved) {
+      details.push(`Dự phòng reasoning riêng: ${number.format(budget.reasoning_reserved)} token`);
+    }
+  }
   if (turn) {
-    const promptTokens = turn.usage?.prompt_tokens;
-    details.push(promptTokens === undefined
-      ? "Provider chưa báo prompt token."
-      : `Prompt token thực tế: ${number.format(promptTokens)}`);
-    details.push(`Độ trễ ${turn.latency_ms} ms`, `Model thực tế: ${turn.model ?? "Provider chưa cung cấp"}`);
     const usage = turn.usage;
-    details.push(usage
-      ? Object.entries(usage).map(([name, value]) => `${name}: ${value}`).join(" · ")
-      : "Provider chưa cung cấp token usage.");
+    details.push("Token provider báo:");
+    details.push(
+      `Prompt: ${usage?.prompt_tokens === undefined ? "chưa cung cấp" : number.format(usage.prompt_tokens)}`,
+      `Completion: ${usage?.completion_tokens === undefined ? "chưa cung cấp" : number.format(usage.completion_tokens)}`,
+    );
+    if (usage?.reasoning_tokens !== undefined) details.push(`Reasoning: ${number.format(usage.reasoning_tokens)}`);
+    if (usage?.total_tokens !== undefined) details.push(`Tổng: ${number.format(usage.total_tokens)}`);
+    details.push(`Độ trễ ${turn.latency_ms} ms`, `Model thực tế: ${turn.model ?? "Provider chưa cung cấp"}`);
     if (turn.raw_response.finish_reason === "length") details.push("Provider đã chạm giới hạn output.");
   }
   requestMeta.textContent = details.join(" · ");
@@ -469,6 +484,11 @@ configForm.onsubmit = async event => {
   const submit = configForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   if (submit.disabled) return;
   const numeric = (name: string) => configField(name).value ? Number(configField(name).value) : null;
+  const bytesPerToken = numeric("bytes_per_token");
+  if (bytesPerToken === null || !Number.isFinite(bytesPerToken) || bytesPerToken <= 0) {
+    showStatus(configStatus, "Hệ số byte/token phải là số hữu hạn lớn hơn 0.", true);
+    return;
+  }
   const openRouter = configField("provider").value === "openrouter";
   submit.disabled = true;
   try {
@@ -478,6 +498,7 @@ configForm.onsubmit = async event => {
       model: configField("model").value,
       context_window: numeric("context_window"),
       max_output_tokens: numeric("max_output_tokens"),
+      bytes_per_token: bytesPerToken,
       temperature: numeric("temperature"),
       top_p: numeric("top_p"),
       timeout_seconds: numeric("timeout_seconds"),

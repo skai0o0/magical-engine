@@ -109,10 +109,11 @@ class OpenAICompatible:
                 "prompt_tokens", "completion_tokens", "total_tokens"
             ) if type(usage.get(field)) is int and usage[field] >= 0}
             details = usage.get("completion_tokens_details")
-            if isinstance(details, dict):
-                reasoning = details.get("reasoning_tokens")
-                if type(reasoning) is int and reasoning >= 0:
-                    counts["reasoning_tokens"] = reasoning
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            if type(reasoning) is not int or reasoning < 0:
+                reasoning = usage.get("reasoning_tokens")
+            if type(reasoning) is int and reasoning >= 0:
+                counts["reasoning_tokens"] = reasoning
             if counts:
                 event["usage"] = counts
         if not choices:

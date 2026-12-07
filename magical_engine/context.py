@@ -1,3 +1,6 @@
+from decimal import Decimal
+
+
 CONTEXT_LABELS = (
     ("character_card", "Hồ sơ nhân vật"),
     ("user_persona", "Nhân vật người chơi"),
@@ -23,6 +26,10 @@ def assemble(sources: dict, history: list[dict], user_input: str) -> list[dict]:
             {"role": "user", "content": user_input}]
 
 
-def estimate_input(messages: list[dict]) -> int:
-    # The byte-based budgeting policy predates the layer inspector.
-    return 64 + sum(16 + len(message["content"].encode("utf-8")) for message in messages)
+def estimate_input(messages: list[dict], bytes_per_token: float) -> int:
+    # Compute ceil(bytes / factor) per message without float overflow or rounding at boundaries.
+    numerator, denominator = Decimal(str(bytes_per_token)).as_integer_ratio()
+    return 64 + sum(
+        16 + (len(message["content"].encode("utf-8")) * denominator + numerator - 1) // numerator
+        for message in messages
+    )

@@ -1,6 +1,6 @@
 # Nghiệm thu L1 — Roleplay Foundation
 
-**Trạng thái:** 14 ca Pytest và kiểm tra Chromium với provider giả lập đã đạt. Nem đã xác nhận inference và roleplay 1-1 bằng Gemma. Chưa nghiệm thu L1.
+**Trạng thái:** Product Owner đã nghiệm thu L1 và thiết lập Golden Baseline. Toàn bộ 29 ca Pytest, build TypeScript/Vite và kiểm tra Chromium với provider giả lập đã đạt.
 
 ## Kiểm thử offline trước khi gọi model
 
@@ -12,18 +12,25 @@
 - [x] **Golden Baseline.** Chỉ tạo khi Nem xác nhận và nhập nhận xét. Đọc lại snapshot sau khi mở lại ứng dụng. Kiểm tra đủ trường, xuất được tệp JSON, nội dung cũ giữ nguyên qua regenerate hoặc chỉnh prompt. Lưu thêm baseline tạo ID độc lập.
 - [x] **Thông tin xác thực.** Dùng khóa giả để kiểm tra chỉ đi qua header outbound. Tìm khóa và hidden reasoning trong frontend, log, lỗi hiển thị, bản lưu phiên, trình xem context và tệp baseline. Các vị trí này phải sạch.
 - [x] **Chỉnh prompt và kiểm tra lớp context.** Kiểm tra prompt đã sửa được gửi nguyên văn, Scenario tách riêng, prompt mặc định có thể khôi phục, Inspector đọc payload và từng lớp theo snapshot đã gửi. Lưu baseline rồi sửa prompt và regenerate vẫn giữ nguyên tệp đã phê duyệt. Phiên cũ và payload replay được bảo toàn.
+- [x] **Hồi quy estimator.** Kiểm tra hệ số cũ và mới với tiếng Việt, tiếng Anh, Unicode và emoji, tính hợp lệ của hệ số, cấu hình cũ, ngưỡng context và phần dự phòng output/reasoning. Xác nhận payload giữ nguyên từng byte khi đổi hệ số, phiên và regenerate hoạt động, streaming trả số liệu provider và baseline đã phê duyệt giữ nguyên. Kiểm tra thay đổi estimator dùng dữ liệu offline.
 
 ## Playtest bằng Gemma tự host
 
-Sau khi được Nem cho phép và có cấu hình kết nối, xác nhận một lượt mở đầu cho mỗi NPC, payload gửi đi, khả năng hiển thị và các số liệu provider thực sự trả về. Ghi bằng chứng kiểm chứng bằng model thật riêng với kết quả offline.
+Nem đã trực tiếp kiểm thử chất lượng roleplay 1-1 của cả ba NPC bằng Gemma tự host.
 
 ## Product Owner xác nhận
 
-- [ ] Nem trực tiếp chơi 1-1 được với cả ba NPC trong ba phiên riêng.
-- [ ] Ba NPC có cá tính và cách giao tiếp nhận ra được qua tình huống chơi.
-- [ ] Hội thoại tiếng Việt tự nhiên, nối tiếp đúng những gì đã xảy ra.
-- [ ] Context quan sát được chứa đủ thông tin model cần cho lượt đã thử.
-- [ ] Cách engine ghép context và hiển thị phản hồi bảo toàn chất lượng roleplay và quyền chủ động của người chơi.
-- [ ] Nem đã phê duyệt ít nhất một Golden Baseline.
+- [x] Nem trực tiếp chơi 1-1 được với cả ba NPC trong ba phiên riêng.
+- [x] Ba NPC có cá tính và cách giao tiếp nhận ra được qua tình huống chơi.
+- [x] Hội thoại tiếng Việt tự nhiên, nối tiếp đúng những gì đã xảy ra.
+- [x] Context quan sát được chứa đủ thông tin model cần cho lượt đã thử.
+- [x] Cách engine ghép context và hiển thị phản hồi bảo toàn chất lượng roleplay và quyền chủ động của người chơi.
+- [x] Nem đã thiết lập Golden Baseline.
 
-Đóng băng L1 sau khi Nem xác nhận các mục nghiệm thu và các vấn đề còn lại đã được xử lý.
+### Nhận xét từ Product Owner
+
+- **Trần Vân Hạ** · Bám sát tính cách và ngữ cảnh, phản ứng tự nhiên với câu hỏi giả định.
+- **Nguyễn Ngọc Khánh** · Duy trì lập trường và mục tiêu riêng trước thái độ trái ngược của người chơi.
+- **Lê Minh Phúc** · Hiểu sự trêu đùa, linh hoạt phản ứng với input và tình huống.
+
+L1 được đóng băng tại tag `l1-baseline`. Golden Baseline và dữ liệu playtest được lưu cục bộ.

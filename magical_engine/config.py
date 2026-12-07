@@ -16,6 +16,7 @@ class ProviderConfig(BaseModel):
     model: str = Field(min_length=1)
     context_window: int = Field(gt=0)
     max_output_tokens: int = Field(gt=0)
+    bytes_per_token: float = Field(default=3.0, strict=True, gt=0, allow_inf_nan=False)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     reasoning_field: Literal["reasoning_effort"] | None = None
@@ -61,9 +62,11 @@ class ProviderConfig(BaseModel):
 
     @property
     def reserved_tokens(self) -> int:
-        if self.output_includes_reasoning:
-            return self.max_output_tokens
-        return self.max_output_tokens + self.reasoning_reserve
+        return self.max_output_tokens + self.reserved_reasoning_tokens
+
+    @property
+    def reserved_reasoning_tokens(self) -> int:
+        return 0 if self.output_includes_reasoning else self.reasoning_reserve
 
     @property
     def endpoint(self) -> str:

@@ -24,3 +24,15 @@ Magical Engine hỗ trợ OpenRouter và máy chủ OpenAI-compatible qua một 
 - Engine Core độc lập với FastAPI và frontend. Provider adapter độc lập với Core, hỗ trợ inference bất đồng bộ và streaming. Route handlers xử lý giao tiếp HTTP.
 
 Giữ stack trong phạm vi L1. Tauri, Rust và các phương án phát hành desktop hoặc mobile chỉ được xem xét khi Level tương ứng có nhu cầu.
+
+## D-004 · Hệ số ước lượng context
+
+**Trạng thái:** Product Owner duyệt trước khi đóng băng L1.
+
+Engine ước lượng input bằng `64 + sum(16 + ceil(utf8_bytes / bytes_per_token))`, làm tròn từng message. `bytes_per_token` là số hữu hạn lớn hơn 0, mặc định `3.0` cho cấu hình mới lẫn cấu hình cũ thiếu trường này. Hệ số `1.0` tái tạo phép tính trước đó. Preflight và Context Inspector dùng chung kết quả ước lượng. Token thực tế hiển thị từ usage do provider trả về. Phần dự phòng output, reasoning và payload đến provider giữ nguyên theo profile hiện tại.
+
+## D-005 · Cấu trúc module và dữ liệu NPC sau L1
+
+**Trạng thái:** Product Owner chấp nhận cấu trúc module tại `31baf1b` và duyệt đóng băng L1.
+
+Ở các Level tiếp theo, để các hoạt động tạm thời và mục tiêu ngắn hạn của NPC trong dữ liệu tình huống hoặc trạng thái phù hợp. Hồ sơ nhân vật dành cho đặc điểm ổn định. Đây là bài học từ nghiệm thu, áp dụng khi thiết kế Level tiếp theo.
