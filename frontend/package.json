@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "test:native-grant": "node tests/native-grant.mjs"
   },
   "devDependencies": {
+    "playwright-core": "1.65.2",
     "typescript": "7.0.2",
     "vite": "8.4.1"
   }

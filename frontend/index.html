@@ -232,6 +232,14 @@
           </div>
         </fieldset>
       </form>
+      <fieldset id="native-grant-confirmation" hidden aria-describedby="native-grant-summary">
+        <legend id="native-grant-action"></legend>
+        <p id="native-grant-summary"></p>
+        <div class="composer-actions">
+          <button id="cancel-native-grant" type="button" class="outline">Hủy</button>
+          <button id="confirm-native-grant" type="button" class="primary">Xác nhận</button>
+        </div>
+      </fieldset>
       <form id="decision-config-form">
         <label><input name="enabled" type="checkbox" /> Bật Live Model</label>
         <label>Provider<select name="provider"><option value="openai-compatible">OpenAI-compatible</option></select></label>

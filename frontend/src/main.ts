@@ -237,6 +237,7 @@ let confirmationId: string | null = null;
 let liveConfiguration: DecisionProfileStatus | null = null;
 let nativeConfiguration: DecisionProfileStatus | null = null;
 let configRequest: AbortController | null = null;
+let confirmNativeGrant: ((signal: AbortSignal) => Promise<DecisionProfileStatus>) | null = null;
 
 interface DecisionListItem {
   id: string; created_at: string; kind: string; failed: boolean; mode?: "live" | "native";
@@ -543,7 +544,7 @@ function renderDecisionConfiguration(value: DecisionProfileStatus, fill = false)
     get<HTMLButtonElement>("revoke-native-grant").disabled = !value.grant;
     const remaining = value.grant?.remaining;
     const budget = remaining
-      ? `Grant ${value.grant?.state} · còn ${remaining.max_dispatches} request, ${remaining.total_questions} câu, ${remaining.total_body_bytes} byte`
+      ? `Grant ${value.grant?.state} · còn ${remaining.max_dispatches} request, ${remaining.total_questions} câu, ${remaining.total_body_bytes} byte · ID ${value.grant?.id}`
       : "Chưa cấp ngân sách";
     showStatus(decisionConfigStatus, (value.ready ? "Sẵn sàng preview theo policy managed" : value.reasons.join(", "))
       + " · Credential Decision: " + (value.credential_present ? "đã có" : "chưa có")
@@ -617,6 +618,7 @@ function loadDecisionConfiguration() {
 }
 decisionConfigAdapter.onchange = loadDecisionConfiguration;
 decisionConfigDialog.addEventListener("close", () => {
+  clearNativeGrantConfirmation();
   configRequest?.abort();
   configRequest = null;
   decisionConfigForm.inert = false;
@@ -626,6 +628,57 @@ decisionConfigDialog.addEventListener("close", () => {
   decisionConfigAdapter.inert = false;
 });
 const nativeLimitFields = ["max_dispatches", "total_questions", "total_body_bytes"];
+const nativeGrantPath = "/api/decision-native-grant";
+const nativeProfilePath = "/api/decision-native-inference";
+const nativeGrantConfirmation = get<HTMLFieldSetElement>("native-grant-confirmation");
+
+function clearNativeGrantConfirmation() {
+  if (!confirmNativeGrant) return;
+  confirmNativeGrant = null;
+  nativeGrantConfirmation.hidden = true;
+  nativeConfigForm.inert = nativeGrantForm.inert = decisionConfigAdapter.inert = false;
+}
+
+function reviewNativeGrant(revoke: boolean) {
+  const profile = nativeConfiguration?.profile;
+  const grant = nativeConfiguration?.grant;
+  if (!authoritativeHistory || !profile || configRequest || confirmNativeGrant || (revoke && !grant)) return;
+  const fields = new FormData(nativeGrantForm);
+  const limits = Object.fromEntries(nativeLimitFields.map(name => [name, revoke && grant
+    ? grant.remaining[name] + grant.reserved[name] : Number(fields.get(name))]));
+  get("native-grant-action").textContent = revoke ? "Thu hồi grant native" : grant ? "Thay thế grant native" : "Cấp grant native";
+  get("native-grant-summary").textContent =
+    `Provider ${profile.provider_slug} · Model ${profile.model} · Profile revision ${profile.revision} · `
+    + `${limits.max_dispatches} request, ${limits.total_questions} câu, ${limits.total_body_bytes} byte tổng, `
+    + `${profile.budget_policy.max_body_bytes} byte mỗi request.`;
+  confirmNativeGrant = async signal => {
+    if (revoke && grant) {
+      await request(historyPath(`${nativeGrantPath}/${grant.id}`), "DELETE", undefined, signal);
+    } else {
+      await request(historyPath(nativeGrantPath), "POST", {
+        ...limits, profile_revision: profile.revision, expected_grant_id: grant?.id ?? null, mode: "managed",
+      }, signal);
+    }
+    resetDecisionResult();
+    return api<DecisionProfileStatus>(historyPath(nativeProfilePath), "GET", undefined, signal);
+  };
+  nativeConfigForm.inert = nativeGrantForm.inert = decisionConfigAdapter.inert = true;
+  nativeGrantConfirmation.hidden = false;
+  get<HTMLButtonElement>("cancel-native-grant").focus();
+}
+
+get<HTMLButtonElement>("cancel-native-grant").onclick = () => {
+  clearNativeGrantConfirmation();
+  showStatus(decisionConfigStatus, "Đã hủy thao tác với grant native.");
+};
+
+get<HTMLButtonElement>("confirm-native-grant").onclick = () => {
+  const action = confirmNativeGrant;
+  if (!action || configRequest) return;
+  clearNativeGrantConfirmation();
+  showStatus(decisionConfigStatus, "Đang cập nhật grant native.");
+  void decisionConfigAction(action);
+};
 
 nativeConfigForm.onsubmit = event => {
   event.preventDefault();
@@ -643,26 +696,9 @@ nativeConfigForm.onsubmit = event => {
 };
 nativeGrantForm.onsubmit = event => {
   event.preventDefault();
-  const profile = nativeConfiguration?.profile;
-  const grant = nativeConfiguration?.grant;
-  if (!authoritativeHistory || !profile || !window.confirm(grant ? "Thay thế grant native?" : "Cấp grant native?")) return;
-  const fields = new FormData(nativeGrantForm);
-  const limits = Object.fromEntries(nativeLimitFields.map(name => [name, Number(fields.get(name))]));
-  void decisionConfigAction(async signal => {
-    await api(historyPath("/api/decision-native-grant"), "POST", {
-      ...limits, profile_revision: profile.revision, expected_grant_id: grant?.id ?? null, mode: "managed",
-    }, signal);
-    return api<DecisionProfileStatus>(historyPath("/api/decision-native-inference"), "GET", undefined, signal);
-  });
+  reviewNativeGrant(false);
 };
-get<HTMLButtonElement>("revoke-native-grant").onclick = () => {
-  const grant = nativeConfiguration?.grant;
-  if (!authoritativeHistory || !grant || !window.confirm("Thu hồi grant native hiện tại?")) return;
-  void decisionConfigAction(async signal => {
-    await request(historyPath("/api/decision-native-grant/" + grant.id), "DELETE", undefined, signal);
-    return api<DecisionProfileStatus>(historyPath("/api/decision-native-inference"), "GET", undefined, signal);
-  });
-};
+get<HTMLButtonElement>("revoke-native-grant").onclick = () => reviewNativeGrant(true);
 decisionConfigForm.onsubmit = event => {
   event.preventDefault();
   const data = new FormData(decisionConfigForm);
