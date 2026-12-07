@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.2 — Stage 1 đã chốt · Chờ phê duyệt riêng cho Stage 2** |
+| Level hiện tại | **L3.2 — Stage 2 PoC đã chạy · Chờ Technical Advisor review** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -20,7 +20,7 @@
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 | L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
-| L3.2 | Advisor chấp nhận A tại `591cfdf`: Qwen trên llama.cpp `1579b02` qua cả ba primitive. Probe B xác minh đúng next-token position và ghi `incomplete_candidates` vì top-256 trước sampling thiếu cả ba token. Stage 1 đã dùng 4/8 request và 4/9 input. Đề xuất Stage 2 thử A với đầy đủ Character Context sau khi duyệt ngân sách riêng. [Đặc tả](specs/L3.2-decision-model-research.md) · [Kết quả Stage 1](acceptance/L3.2-decision-model-research.md) |
+| L3.2 | Advisor chấp nhận Stage 1 tại `36c0abc`. A đạt capability gate và B ghi `incomplete_candidates`. Stage 2 dùng đúng 3 lượt đã duyệt trên Qwen P+ với N02, C01 và S02. Cả ba qua contract và isolation offline đạt. C01 xếp `edit` dưới `wait`, nhưng `ask` đứng đầu. 183 test offline đạt. Chờ Technical Advisor review. [Đặc tả](specs/L3.2-decision-model-research.md) · [Kết quả Stage 1 và Stage 2](acceptance/L3.2-decision-model-research.md) |
 
 Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên.
 
