@@ -56,3 +56,11 @@ Mỗi lượt group dùng một request Chat Completions với JSON prompt-only 
 Phiên nhóm lưu chế độ Batch hoặc Sequential. Sequential mở Round bằng một Player Event, sau đó mỗi lần người chơi chọn NPC gọi đúng một request và lưu một snapshot cùng một NPC Event khi thành công. Context giữ roster đầy đủ, history trước Round, input và các Micro-turn đã commit trong Round mở. Engine dùng speaker đã chọn để gán event, còn model trả lời bằng văn bản thuần. Khóa phiên chia sẻ với Batch. SQLite lưu trạng thái Round và số lần dispatch để mở lại sau restart. Token và latency của Round cộng từ các snapshot thành công đã lưu. Prompt, Card và payload Batch được bảo toàn để phục vụ so sánh.
 
 Giữ cả Batch và Sequential để so sánh sau nghiệm thu. Trong tình huống Nem thử, NPC giữ tính cách riêng, phản ứng với các NPC đã nói trước và có văn phong, biểu cảm tự nhiên hơn Batch. Ba Generation Snapshot và Event History của Round được lưu thành baseline nghiên cứu cục bộ riêng, giữ nguyên Golden Baseline L1. [Kết quả nghiệm thu L2.3](acceptance/L2.3-sequential-generation.md)
+
+## D-009 · Observer theo Event
+
+**Trạng thái:** Triển khai theo phạm vi Nem yêu cầu, thiết kế công bố tại `5477991`.
+
+Lưu Observer trong bảng quan hệ `group_event_observers`, với composite FK ràng buộc Event và người quan sát cùng thuộc một Session. Trigger tạo Observer cho speaker và bảo vệ quan hệ này khi Event còn tồn tại. Event và mọi Observer được ghi cùng transaction. Migration gán toàn bộ thành viên cho Event cũ đúng một lần và giữ nguyên snapshot cũ.
+
+Player view lọc từ Authoritative History. Giao diện debug cho phép kiểm tra lịch sử đầy đủ và Observer. Phiên có Event hạn chế visibility bị chặn trước dispatch cho tới khi có Context Isolation. Event công khai giữ nguyên cách ghép payload của L2.3.

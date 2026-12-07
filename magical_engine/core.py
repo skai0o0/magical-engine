@@ -11,6 +11,7 @@ from .config import ConfigStore
 from .context import assemble, estimate_input, world_layers
 from .contracts import InferenceError, InferenceProvider
 from .storage import BaselineStore, RoundConflict, SessionStore
+from .visibility import has_restricted_events
 
 INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
 GROUP_REGENERATE_UNAVAILABLE = "L2.2 chưa hỗ trợ tạo lại phản hồi của phiên nhóm."
@@ -143,8 +144,10 @@ class Roleplay:
             raise LocalError("Không tìm thấy NPC trong phiên nhóm.", 404)
         return {"character_id": character_id, "card": card}
 
-    def get_generation(self, session_id: str, generation_id: str) -> dict:
-        generation = self.sessions.get_group_generation(session_id, generation_id)
+    def get_generation(self, session_id: str, generation_id: str, *, authoritative: bool = False) -> dict:
+        generation = self.sessions.get_group_generation(
+            session_id, generation_id, observer_id=None if authoritative else "player",
+        )
         if generation is None:
             raise LocalError("Không tìm thấy Generation trong phiên.", 404)
         return generation
@@ -347,6 +350,8 @@ class Roleplay:
         mode = "batch" if round_ is None else "sequential"
         dispatch_count = round_["api_calls"] if round_ is not None else 0
         try:
+            if has_restricted_events(session):
+                raise LocalError("Phiên có Event giới hạn người quan sát. Cần Context Isolation trước khi gọi inference.", 409)
             if not user_input or not user_input.strip():
                 raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
             try:

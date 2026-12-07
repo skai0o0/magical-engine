@@ -20,8 +20,10 @@ from .contracts import InferenceError
 from .core import GROUP_REGENERATE_UNAVAILABLE, LocalError, Roleplay
 from .inference import OpenAICompatible, OpenRouter
 from .storage import BaselineStore, SessionStore
+from .visibility import session_view
 
 ROOT = Path(__file__).resolve().parent.parent
+HistoryView = Literal["player", "authoritative"]
 
 
 class Input(BaseModel):
@@ -136,7 +138,7 @@ def create_app(
             )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.3", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L2.4.1", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -218,32 +220,45 @@ def create_app(
         return engine.create_session(input.world_id, input.npc_id)
 
     @app.get("/api/sessions/{session_id}")
-    async def read_session(request: Request, session_id: UUID):
-        return get_engine(request).get_session(str(session_id))
+    async def read_session(request: Request, session_id: UUID, view: HistoryView = "player"):
+        return session_view(get_engine(request).get_session(str(session_id)), authoritative=view == "authoritative")
 
     @app.put("/api/sessions/{session_id}/context")
-    async def edit_context(request: Request, session_id: UUID, input: ContextEdit):
-        return get_engine(request).save_context(str(session_id), input.model_dump(exclude_none=True))
+    async def edit_context(request: Request, session_id: UUID, input: ContextEdit, view: HistoryView = "player"):
+        session = get_engine(request).save_context(str(session_id), input.model_dump(exclude_none=True))
+        return session_view(session, authoritative=view == "authoritative")
 
     @app.put("/api/sessions/{session_id}/characters/{character_id}/card")
     async def edit_card(request: Request, session_id: UUID, character_id: str, input: CardEdit):
         return get_engine(request).save_group_card(str(session_id), character_id, input.card)
 
     @app.get("/api/sessions/{session_id}/generations/{generation_id}")
-    async def read_generation(request: Request, session_id: UUID, generation_id: UUID):
-        return get_engine(request).get_generation(str(session_id), str(generation_id))
+    async def read_generation(
+        request: Request, session_id: UUID, generation_id: UUID, view: HistoryView = "player",
+    ):
+        return get_engine(request).get_generation(
+            str(session_id), str(generation_id), authoritative=view == "authoritative",
+        )
 
     @app.put("/api/sessions/{session_id}/generation-mode")
-    async def edit_generation_mode(request: Request, session_id: UUID, input: GenerationModeEdit):
-        return get_engine(request).set_generation_mode(str(session_id), input.mode)
+    async def edit_generation_mode(
+        request: Request, session_id: UUID, input: GenerationModeEdit, view: HistoryView = "player",
+    ):
+        return session_view(
+            get_engine(request).set_generation_mode(str(session_id), input.mode), authoritative=view == "authoritative",
+        )
 
     @app.post("/api/sessions/{session_id}/rounds", status_code=201)
-    async def open_round(request: Request, session_id: UUID, input: RoundInput):
-        return get_engine(request).open_round(str(session_id), input.text)
+    async def open_round(request: Request, session_id: UUID, input: RoundInput, view: HistoryView = "player"):
+        return session_view(
+            get_engine(request).open_round(str(session_id), input.text), authoritative=view == "authoritative",
+        )
 
     @app.post("/api/sessions/{session_id}/rounds/{round_id}/close")
-    async def close_round(request: Request, session_id: UUID, round_id: UUID):
-        return get_engine(request).close_round(str(session_id), str(round_id))
+    async def close_round(request: Request, session_id: UUID, round_id: UUID, view: HistoryView = "player"):
+        return session_view(
+            get_engine(request).close_round(str(session_id), str(round_id)), authoritative=view == "authoritative",
+        )
 
     @app.post("/api/sessions/{session_id}/rounds/{round_id}/generations", response_class=StreamingResponse)
     async def generate_sequential(request: Request, session_id: UUID, round_id: UUID, input: SpeakerInput):

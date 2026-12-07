@@ -49,6 +49,11 @@
           <div id="group-roster" hidden>
             <h2>Nhân vật tham gia</h2>
             <ul id="participants"></ul>
+            <label class="check history-view-check">
+              <input id="authoritative-history" type="checkbox" />
+              Lịch sử đầy đủ (debug)
+            </label>
+            <p id="history-view-description" class="muted">Góc nhìn người chơi.</p>
           </div>
         </header>
         <div id="history" class="history">
@@ -57,6 +62,7 @@
         <div id="pending-turn" class="pending-turn" hidden></div>
         <div class="composer">
           <p id="status" role="status" aria-live="polite" class="status"></p>
+          <p id="visibility-block" class="muted" hidden>Phiên có Event giới hạn người quan sát. Cần Context Isolation trước khi gọi inference.</p>
           <p id="round-status" class="muted" hidden></p>
           <div id="sequential-controls" hidden>
             <label for="round-speaker">NPC phản hồi tiếp theo</label>

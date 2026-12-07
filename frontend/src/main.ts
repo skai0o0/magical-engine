@@ -33,7 +33,10 @@ interface Turn extends ContextSnapshot {
 }
 interface SoloSession extends SoloEntry { context: SessionContext; turns: Turn[] }
 interface Participant { character_id: string; name: string; card: string | null }
-interface GroupEvent { id: string; sequence: number; speaker_id: string; content: string; generation_id: string | null }
+interface GroupEvent {
+  id: string; sequence: number; speaker_id: string; content: string; generation_id: string | null;
+  observer_ids?: string[];
+}
 type GenerationMode = "batch" | "sequential";
 interface SequentialGeneration {
   id: string; speaker_id: string; latency_ms: number; usage: Record<string, number> | null;
@@ -50,6 +53,7 @@ interface GroupSession extends SessionIdentity {
   rounds: GroupRound[];
   uses_solo_prompt: boolean;
   generation_mode: GenerationMode;
+  visibility_restricted?: boolean;
 }
 interface GroupContextSnapshot {
   sources: SharedContext;
@@ -170,12 +174,16 @@ let worlds: World[] = [];
 let sessions: SessionEntry[] = [];
 let config: Config = { settings: null, key_available: {} };
 let session: Session | null = null;
+let authoritativeHistory = false;
 let busy = false;
 let approvalTurn: Turn | null = null;
 
 function worldFor(id: string) { return worlds.find(world => world.id === id); }
 function npcFor(world: string, npc: string) { return worldFor(world)?.npcs.find(item => item.id === npc); }
 function sessionPath() { return `/api/sessions/${session?.id}`; }
+function historyPath(path: string, authoritative = authoritativeHistory) {
+  return authoritative ? `${path}?view=authoritative` : path;
+}
 
 function openGroupRound() {
   return session?.mode === "group" ? session.rounds.find(round => round.state === "open") : undefined;
@@ -201,6 +209,14 @@ function syncControls() {
   const group = session?.mode === "group" ? session : null;
   const sequential = group?.generation_mode === "sequential";
   const open = sequential ? openGroupRound() : undefined;
+  const restricted = !!group?.visibility_restricted;
+  const historyToggle = get<HTMLInputElement>("authoritative-history");
+  if (!busy) historyToggle.checked = authoritativeHistory;
+  historyToggle.disabled = busy;
+  get("history-view-description").textContent = authoritativeHistory
+    ? "Debug · Hiển thị cả Event người chơi không quan sát."
+    : "Góc nhìn người chơi.";
+  get("visibility-block").hidden = !restricted;
   generationMode.value = group?.generation_mode ?? "batch";
   generationMode.disabled = busy || !!open;
   get("generation-mode-field").hidden = !group;
@@ -211,11 +227,11 @@ function syncControls() {
     : "Chưa có Round mở.";
   get("send-message").hidden = !!open;
   send.textContent = sequential ? "Mở Round" : "Gửi lượt";
-  send.disabled = busy || !session || !!open || (!sequential && !config.settings);
+  send.disabled = busy || !session || !!open || (!sequential && (!config.settings || restricted));
   regenerate.disabled = send.disabled || !solo?.turns.length;
   message.disabled = busy || !session;
   roundSpeaker.disabled = busy;
-  generateSequential.disabled = busy || !open || !roundSpeaker.value || !config.settings;
+  generateSequential.disabled = busy || !open || !roundSpeaker.value || !config.settings || restricted;
   closeRound.disabled = busy || !open;
 }
 
@@ -451,6 +467,10 @@ function renderGroupHistory(group: GroupSession) {
         event.content,
         event.speaker_id === "player" ? "user" : "",
       );
+      if (authoritativeHistory && event.observer_ids) {
+        const namesObserved = event.observer_ids.map(id => names.get(id) ?? id);
+        article.append(element("p", `Người quan sát: ${namesObserved.join(", ")}`, "muted"));
+      }
       const generation = event.generation_id && byId.get(event.generation_id);
       if (generation) {
         article.append(
@@ -484,7 +504,7 @@ function generationButton(generationId: string) {
   const view = element("button", "Xem lần sinh", "text-button generation-inspect");
   view.type = "button";
   view.onclick = () => void withBusy(async () => {
-    const snapshot = await api<GenerationSnapshot>(`${sessionPath()}/generations/${generationId}`);
+    const snapshot = await api<GenerationSnapshot>(historyPath(`${sessionPath()}/generations/${generationId}`));
     inspectGroup(snapshot.request, snapshot.budget, snapshot.context, snapshot);
     get("generation-output-body").textContent = snapshot.raw_visible_output;
     get("generation-output").hidden = false;
@@ -541,8 +561,19 @@ function renderParticipants(group: GroupSession | null) {
   }
 }
 
-function displaySession(next: Session | null) {
+function clearInspector() {
+  get<HTMLDetailsElement>("request-panel").open = false;
+  requestJson.hidden = true;
+  requestLayers.replaceChildren();
+  requestBody.textContent = "";
+  get("generation-output").hidden = true;
+  get("generation-output-body").textContent = "";
+  requestMeta.textContent = "Chưa có lượt inference.";
+}
+
+function displaySession(next: Session | null, authoritative = false) {
   session = next;
+  authoritativeHistory = next?.mode === "group" && authoritative;
   localStorage.setItem("magical-engine.session", next?.id ?? "");
   const group = next?.mode === "group" ? next : null;
   const solo = next?.mode === "group" ? null : next;
@@ -558,12 +589,7 @@ function displaySession(next: Session | null) {
   userPersona.value = next?.context.user_persona ?? "";
   worldContext.value = next?.context.world_context ?? "";
   scenario.value = next?.context.scenario ?? "";
-  requestJson.hidden = true;
-  requestLayers.replaceChildren();
-  requestBody.textContent = "";
-  get("generation-output").hidden = true;
-  get("generation-output-body").textContent = "";
-  requestMeta.textContent = "Chưa có lượt inference.";
+  clearInspector();
   const last = solo?.turns.at(-1);
   if (last) inspect(last.request, last.budget, last, last);
   message.value = "";
@@ -613,7 +639,9 @@ async function saveContextIfChanged() {
   if (session.mode === "group") {
     const changes = Object.fromEntries((Object.keys(shared) as (keyof SharedContext)[])
       .filter(key => shared[key] !== previous[key]).map(key => [key, shared[key]]));
-    if (Object.keys(changes).length) session = await api<GroupSession>(sessionPath() + "/context", "PUT", changes);
+    if (Object.keys(changes).length) {
+      session = await api<GroupSession>(historyPath(sessionPath() + "/context"), "PUT", changes);
+    }
     get("solo-prompt-notice").hidden = session.mode !== "group" || !session.uses_solo_prompt;
     return;
   }
@@ -656,7 +684,8 @@ async function runTurn(isRegenerate: boolean) {
       } else if (!openGroupRound()) {
         const text = message.value;
         await saveContextIfChanged();
-        displaySession(await api<GroupSession>(sessionPath() + "/rounds", "POST", { text }));
+        displaySession(await api<GroupSession>(historyPath(sessionPath() + "/rounds"), "POST", { text }),
+          authoritativeHistory);
         showStatus(status, "Đã mở Round.");
         roundSpeaker.focus();
       }
@@ -779,6 +808,16 @@ async function renderBaselines() {
 }
 
 worldSelect.onchange = renderNpcs;
+get<HTMLInputElement>("authoritative-history").onchange = event => {
+  const authoritative = (event.currentTarget as HTMLInputElement).checked;
+  void withBusy(async () => {
+    if (session?.mode !== "group") return;
+    session = await api<GroupSession>(historyPath(sessionPath(), authoritative));
+    authoritativeHistory = authoritative;
+    clearInspector();
+    renderHistory();
+  });
+};
 npcSelect.onchange = renderNpcSummary;
 sessionMode.onchange = renderSessionMode;
 closeSession.onclick = () => displaySession(null);
@@ -787,7 +826,7 @@ generationMode.onchange = () => {
   void withBusy(async () => {
     if (session?.mode !== "group") return;
     await saveContextIfChanged();
-    session = await api<GroupSession>(sessionPath() + "/generation-mode", "PUT", { mode });
+    session = await api<GroupSession>(historyPath(sessionPath() + "/generation-mode"), "PUT", { mode });
     showStatus(status, `Đã chọn ${mode === "sequential" ? "Sequential" : "Batch"}.`);
   });
 };
@@ -801,7 +840,7 @@ closeRound.onclick = () => {
   const round = openGroupRound();
   if (!round) return;
   void withBusy(async () => {
-    session = await api<GroupSession>(`${sessionPath()}/rounds/${round.id}/close`, "POST");
+    session = await api<GroupSession>(historyPath(`${sessionPath()}/rounds/${round.id}/close`), "POST");
     renderHistory();
     showStatus(status, "Đã kết thúc Round.");
   });

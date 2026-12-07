@@ -36,7 +36,11 @@ def historical_replies(round_: dict) -> list[dict]:
 
 def history_snapshot(rounds: list[dict]) -> list[dict]:
     # Persist the L2.2 content shape, without UI counters or Generation summaries.
-    return [{field: round_[field] for field in ("id", "position", "generation_id", "events")} for round_ in rounds]
+    return [{
+        **{field: round_[field] for field in ("id", "position", "generation_id")},
+        "events": [{key: value for key, value in event.items() if key != "observer_ids"}
+                   for event in round_["events"]],
+    } for round_ in rounds]
 
 
 def assemble_group(session: dict, user_input: str, limit: int) -> tuple[dict, list[dict]]:

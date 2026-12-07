@@ -125,6 +125,62 @@ class SessionStore:
                 END;
             """)
             self._migrate_sequential(db)
+            self._migrate_event_observers(db)
+
+    @staticmethod
+    def _migrate_event_observers(db: sqlite3.Connection) -> None:
+        existed = db.execute("""
+            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'group_event_observers'
+        """).fetchone() is not None
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS group_events_session_identity ON group_events(session_id, id)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS group_event_observers (
+                event_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                observer_id TEXT NOT NULL,
+                PRIMARY KEY(event_id, observer_id),
+                FOREIGN KEY (session_id, event_id) REFERENCES group_events(session_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (session_id, observer_id) REFERENCES group_participants(session_id, character_id)
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS group_event_observers_by_session
+                ON group_event_observers(session_id, observer_id, event_id)
+        """)
+        if not existed:
+            db.execute("""
+                INSERT INTO group_event_observers (event_id, session_id, observer_id)
+                SELECT e.id, e.session_id, p.character_id
+                FROM group_events AS e JOIN group_participants AS p ON p.session_id = e.session_id
+            """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS group_event_add_speaker_observer AFTER INSERT ON group_events
+            BEGIN
+                INSERT INTO group_event_observers (event_id, session_id, observer_id)
+                VALUES (NEW.id, NEW.session_id, NEW.speaker_id);
+            END
+        """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS group_event_keep_speaker_observer BEFORE DELETE ON group_event_observers
+            WHEN EXISTS (SELECT 1 FROM group_events WHERE id = OLD.event_id AND speaker_id = OLD.observer_id)
+            BEGIN
+                SELECT RAISE(ABORT, 'Speaker must observe their event');
+            END
+        """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS group_event_observer_identity_update BEFORE UPDATE ON group_event_observers
+            BEGIN
+                SELECT RAISE(ABORT, 'Event observer identity is immutable');
+            END
+        """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS group_event_visibility_identity_update
+            BEFORE UPDATE OF id, session_id, speaker_id ON group_events
+            WHEN NEW.id <> OLD.id OR NEW.session_id <> OLD.session_id OR NEW.speaker_id <> OLD.speaker_id
+            BEGIN
+                SELECT RAISE(ABORT, 'Event visibility identity is immutable');
+            END
+        """)
 
     @staticmethod
     def _migrate_sequential(db: sqlite3.Connection) -> None:
@@ -263,6 +319,12 @@ class SessionStore:
                     FROM group_rounds AS r WHERE r.session_id = ? ORDER BY r.position
                 """, (session_id,))
             }
+            observers: dict[str, list[str]] = {}
+            for row in db.execute("""
+                SELECT event_id, observer_id FROM group_event_observers WHERE session_id = ?
+                ORDER BY (observer_id <> 'player'), observer_id
+            """, (session_id,)):
+                observers.setdefault(row["event_id"], []).append(row["observer_id"])
             for event in db.execute("""
                 SELECT e.id, e.round_id, e.sequence, e.speaker_id, e.content, e.generation_id
                 FROM group_rounds AS r
@@ -271,6 +333,7 @@ class SessionStore:
                 ORDER BY r.position, e.sequence
             """, (session_id,)):
                 item = dict(event)
+                item["observer_ids"] = observers.get(item["id"], [])
                 rounds[item.pop("round_id")]["events"].append(item)
             for item in rounds.values():
                 if item["generation_mode"] == "sequential":
@@ -305,8 +368,13 @@ class SessionStore:
             """, (card, session_id, character_id))
             return cursor.rowcount == 1
 
-    def append_group_round(self, session_id: str, player_input: str, micro_turns: list[dict]) -> str:
-        return self._write_group_round(session_id, player_input, micro_turns)["id"]
+    def append_group_round(
+        self, session_id: str, player_input: str, micro_turns: list[dict],
+        *, player_observer_ids: list[str] | None = None,
+    ) -> str:
+        return self._write_group_round(
+            session_id, player_input, micro_turns, player_observer_ids=player_observer_ids,
+        )["id"]
 
     def append_group_batch(
         self, session_id: str, player_input: str, snapshot: dict, legacy_scenario: str | None,
@@ -323,8 +391,12 @@ class SessionStore:
             """, (mode, session_id, session_id))
             return cursor.rowcount == 1
 
-    def open_sequential_round(self, session_id: str, player_input: str) -> None:
-        self._write_group_round(session_id, player_input, [], sequential=True)
+    def open_sequential_round(
+        self, session_id: str, player_input: str, *, player_observer_ids: list[str] | None = None,
+    ) -> None:
+        self._write_group_round(
+            session_id, player_input, [], sequential=True, player_observer_ids=player_observer_ids,
+        )
 
     def close_sequential_round(self, session_id: str, round_id: str) -> bool:
         with closing(self.connect()) as db, db:
@@ -365,27 +437,53 @@ class SessionStore:
             self._insert_group_events(db, session_id, round_id, [event])
         return event
 
-    def get_group_generation(self, session_id: str, generation_id: str) -> dict | None:
+    def get_group_generation(
+        self, session_id: str, generation_id: str, *, observer_id: str | None = None,
+    ) -> dict | None:
         with closing(self.connect()) as db:
+            db.execute("BEGIN")
             row = db.execute("""
-                SELECT round_id, snapshot FROM group_generations WHERE session_id = ? AND id = ?
-            """, (session_id, generation_id)).fetchone()
+                SELECT g.round_id, g.snapshot FROM group_generations AS g WHERE g.session_id = ? AND g.id = ?
+                AND (? IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM group_events AS e
+                    WHERE e.session_id = g.session_id AND e.round_id = g.round_id AND e.generation_id = g.id
+                    AND NOT EXISTS (
+                        SELECT 1 FROM group_event_observers AS o
+                        WHERE o.event_id = e.id AND o.session_id = e.session_id AND o.observer_id = ?
+                    )
+                ))
+            """, (session_id, generation_id, observer_id, observer_id)).fetchone()
             if row is None:
                 return None
-            return {**json.loads(row["snapshot"]), "round_id": row["round_id"]}
+            snapshot = json.loads(row["snapshot"])
+            if observer_id is not None:
+                context = snapshot.get("context", {})
+                rounds = context.get("history", []) + [context.get("current_round") or {}]
+                referenced = {event["id"] for round_ in rounds for event in round_.get("events", [])}
+                if referenced:
+                    unseen = db.execute("""
+                        SELECT e.id FROM group_events AS e WHERE e.session_id = ? AND NOT EXISTS (
+                            SELECT 1 FROM group_event_observers AS o
+                            WHERE o.event_id = e.id AND o.session_id = e.session_id AND o.observer_id = ?
+                        )
+                    """, (session_id, observer_id))
+                    if any(event["id"] in referenced for event in unseen):
+                        return None
+            return {**snapshot, "round_id": row["round_id"]}
 
     def _write_group_round(
         self, session_id: str, player_input: str, micro_turns: list[dict],
         snapshot: dict | None = None, legacy_scenario: str | None = None,
-        *, sequential: bool = False,
+        *, sequential: bool = False, player_observer_ids: list[str] | None = None,
     ) -> dict:
         round_id = str(uuid4())
         generation_id = snapshot["id"] if snapshot is not None else None
         events = [{"id": str(uuid4()), "sequence": 0, "speaker_id": "player", "content": player_input,
-                   "generation_id": None}]
+                   "generation_id": None, "observer_ids": player_observer_ids}]
         events.extend({
             "id": str(uuid4()), "sequence": sequence, "speaker_id": event["speaker_id"],
             "content": event["content"], "generation_id": generation_id or event.get("generation_id"),
+            "observer_ids": event.get("observer_ids"),
         } for sequence, event in enumerate(micro_turns, start=1))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -428,6 +526,9 @@ class SessionStore:
 
     @staticmethod
     def _insert_group_events(db: sqlite3.Connection, session_id: str, round_id: str, events: list[dict]) -> None:
+        members = {row["character_id"] for row in db.execute("""
+            SELECT character_id FROM group_participants WHERE session_id = ?
+        """, (session_id,))}
         db.executemany("""
             INSERT INTO group_events (id, round_id, session_id, sequence, speaker_id, content, generation_id)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -435,6 +536,25 @@ class SessionStore:
             (event["id"], round_id, session_id, event["sequence"], event["speaker_id"],
              event["content"], event["generation_id"]) for event in events
         ))
+        for event in events:
+            speaker = event["speaker_id"]
+            observer_ids = event.get("observer_ids")
+            if observer_ids is None:
+                observers = members
+            else:
+                if not isinstance(observer_ids, list) or any(not isinstance(item, str) for item in observer_ids):
+                    raise sqlite3.IntegrityError("Observer IDs must be a list of strings")
+                observers = set(observer_ids)
+                if len(observers) != len(observer_ids):
+                    raise sqlite3.IntegrityError("Observer IDs must be unique")
+                if speaker not in observers:
+                    raise sqlite3.IntegrityError("Speaker must observe their event")
+                if not observers <= members:
+                    raise sqlite3.IntegrityError("Observer must belong to the same session")
+            event["observer_ids"] = sorted(observers, key=lambda item: (item != "player", item))
+            db.executemany("""
+                INSERT INTO group_event_observers (event_id, session_id, observer_id) VALUES (?, ?, ?)
+            """, ((event["id"], session_id, observer) for observer in event["observer_ids"] if observer != speaker))
 
 
 class BaselineStore:
