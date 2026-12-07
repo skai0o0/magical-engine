@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **Level 2 đã nghiệm thu và đóng băng · Chờ đặc tả L3** |
+| Level hiện tại | **L3.1 — Decision Foundation · Chờ Technical Advisor review thiết kế** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -19,8 +19,17 @@
 | L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
+| L3.1 | Thiết kế Decision Contract, Context Isolation, Decision Snapshot và kiểm chứng offline. [Đặc tả](specs/L3.1-decision-foundation.md) · [Tiêu chí nghiệm thu](acceptance/L3.1-decision-foundation.md) |
 
-Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. Chờ đặc tả L3 từ Nem và Technical Advisor.
+Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. L3.1 dừng tại điểm review thiết kế.
+
+## Roadmap đề xuất L3 — Decision & Character Agency
+
+1. **L3.1 — Decision Foundation.** Thiết kế contract, trách nhiệm module, isolation và cách kiểm chứng.
+2. **L3.2 — Decision Model Research.** So sánh phương án model bằng dữ liệu thực nghiệm được duyệt.
+3. **L3.3 — Autonomous Speaker Selection.** Nghiên cứu tiêu chí chọn speaker và ranh giới scheduler.
+4. **L3.4 — Character Intent.** Xác định cách biểu diễn ý định NPC và quan hệ với roleplay.
+5. **L3.5 — Autonomous Roleplay Loop.** Nghiên cứu điều phối vòng lặp có ngân sách và điều kiện dừng.
 
 ## Backlog
 
