@@ -1,0 +1,205 @@
+import json
+import logging
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+from pathlib import Path
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.staticfiles import StaticFiles
+
+from .config import ConfigStore, ProviderConfig
+from .contracts import InferenceError
+from .core import LocalError, Roleplay
+from .inference import OpenAICompatible, OpenRouter
+from .storage import BaselineStore, SessionStore
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class NewSession(Input):
+    world_id: str
+    npc_id: str
+
+
+class ContextEdit(Input):
+    system_prompt: str | None = None
+    character_card: str | None = Field(default=None, min_length=1)
+    user_persona: str | None = Field(default=None, min_length=1)
+    world_context: str | None = None
+    scenario: str | None = None
+
+
+class TurnInput(Input):
+    text: str | None = None
+    regenerate_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def one_action(self):
+        if (self.text is None) == (self.regenerate_id is None):
+            raise ValueError("Chọn gửi tin hoặc tạo lại phản hồi.")
+        return self
+
+
+class Approval(Input):
+    turn_id: UUID
+    comment: str = Field(min_length=1)
+
+
+def get_engine(request: Request) -> Roleplay:
+    return request.app.state.engine
+
+
+def create_app(
+    data_dir: Path = ROOT / ".local", transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        world = json.loads((ROOT / "data" / "campus.json").read_text(encoding="utf-8"))
+        system_prompt = (ROOT / "data" / "system_prompt.txt").read_text(encoding="utf-8")
+        # HTTP log lines contain complete endpoint URLs. Never log outbound requests.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+            application.state.engine = Roleplay(
+                world, system_prompt, SessionStore(data_dir / "sessions.sqlite3"),
+                BaselineStore(data_dir / "baselines"), ConfigStore(data_dir / "inference.json"),
+                {"openai-compatible": OpenAICompatible(client), "openrouter": OpenRouter(client)},
+            )
+            yield
+
+    app = FastAPI(title="Magical Engine · L1", lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.middleware("http")
+    async def local_origin(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin and origin != f"http://{request.headers.get('host')}":
+            return JSONResponse({"detail": "Origin không thuộc giao diện local."}, 403)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(LocalError)
+    async def local_error(_request: Request, error: LocalError):
+        return JSONResponse({"detail": str(error)}, error.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(_request: Request, error: RequestValidationError):
+        # Keep offending values and Pydantic input out of the response and logs.
+        fields = sorted({".".join(str(part) for part in item["loc"][1:] if isinstance(part, str))
+                         for item in error.errors() if item["type"] != "extra_forbidden"})
+        labels = ", ".join(field for field in fields if field)
+        detail = "Dữ liệu không hợp lệ" + (f" ({labels})." if labels else ".")
+        return JSONResponse({"detail": detail}, 422)
+
+    @app.exception_handler(sqlite3.Error)
+    @app.exception_handler(OSError)
+    async def local_storage_error(_request: Request, _error: Exception):
+        return JSONResponse({"detail": "Không thể đọc hoặc ghi dữ liệu cục bộ."}, 500)
+
+    @app.get("/api/worlds")
+    async def list_worlds(request: Request):
+        world = get_engine(request).world
+        return [{"id": world["id"], "name": world["name"], "summary": world["summary"],
+                 "npcs": [{"id": npc_id, "name": npc["name"], "summary": npc["summary"]}
+                          for npc_id, npc in world["npcs"].items()]}]
+
+    @app.get("/api/config")
+    async def read_config(request: Request):
+        config_store = get_engine(request).config
+        try:
+            config = config_store.load()
+        except (OSError, ValueError):
+            raise LocalError("Không đọc được cấu hình inference cục bộ.", 500) from None
+        return {
+            "settings": config.model_dump() if config else None,
+            "key_available": {name: bool(config_store.key(name)) for name in
+                              ("openrouter", "openai-compatible")},
+        }
+
+    @app.put("/api/config")
+    async def save_config(request: Request, config: ProviderConfig):
+        try:
+            get_engine(request).config.save(config)
+        except ValueError:
+            raise LocalError("Hãy giữ API key trong biến môi trường phía server.") from None
+        return await read_config(request)
+
+    @app.get("/api/sessions")
+    async def list_sessions(request: Request):
+        return get_engine(request).sessions.list()
+
+    @app.get("/api/context-defaults")
+    async def context_defaults(request: Request):
+        return {"system_prompt": get_engine(request).default_system_prompt}
+
+    @app.post("/api/sessions", status_code=201)
+    async def new_session(request: Request, input: NewSession):
+        return get_engine(request).create_session(input.world_id, input.npc_id)
+
+    @app.get("/api/sessions/{session_id}")
+    async def read_session(request: Request, session_id: UUID):
+        return get_engine(request).get_session(str(session_id))
+
+    @app.put("/api/sessions/{session_id}/context")
+    async def edit_context(request: Request, session_id: UUID, input: ContextEdit):
+        return get_engine(request).save_context(str(session_id), input.model_dump(exclude_none=True))
+
+    @app.post("/api/sessions/{session_id}/turns", response_class=StreamingResponse)
+    async def send_turn(request: Request, session_id: UUID, input: TurnInput):
+        engine = get_engine(request)
+        regenerate = str(input.regenerate_id) if input.regenerate_id else None
+
+        async def stream() -> AsyncIterator[str]:
+            try:
+                async with aclosing(engine.run_turn(str(session_id), input.text, regenerate)) as events:
+                    async for event in events:
+                        yield json.dumps(event, ensure_ascii=False) + "\n"
+            except (LocalError, InferenceError) as error:
+                yield json.dumps({"type": "error", "message": str(error)}) + "\n"
+            except (OSError, sqlite3.Error):
+                yield json.dumps({"type": "error", "message": "Không thể lưu lượt vào phiên."}) + "\n"
+
+        return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+    @app.get("/api/baselines")
+    async def list_baselines(request: Request):
+        return get_engine(request).baselines.list()
+
+    @app.post("/api/sessions/{session_id}/baselines", status_code=201)
+    async def approve_baseline(request: Request, session_id: UUID, input: Approval):
+        return get_engine(request).approve(str(session_id), str(input.turn_id), input.comment)
+
+    @app.get("/api/baselines/{baseline_id}")
+    async def export_baseline(request: Request, baseline_id: UUID):
+        path = get_engine(request).baselines.path(baseline_id)
+        if not path.is_file():
+            raise LocalError("Không tìm thấy Golden Baseline.", 404)
+        return FileResponse(path, media_type="application/json", filename=path.name)
+
+    frontend = ROOT / "frontend" / "dist"
+    app.mount("/assets", StaticFiles(directory=frontend / "assets", check_dir=False), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    async def index():
+        path = frontend / "index.html"
+        if not path.is_file():
+            return PlainTextResponse("Chưa build giao diện. Xem hướng dẫn trong README.md.", 503)
+        return FileResponse(path)
+
+    return app
+
+
+app = create_app()

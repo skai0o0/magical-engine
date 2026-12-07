@@ -11,6 +11,11 @@
 .local/
 *.local
 *.log
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+frontend/dist/
 
 # Tệp hệ điều hành
 .DS_Store

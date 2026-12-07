@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Magical Engine · Playtest</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="mark" aria-hidden="true">M</span><span>Magical Engine</span></div>
+      <button id="open-config" type="button" class="outline">Cấu hình inference</button>
+    </header>
+    <main class="layout">
+      <aside class="sidebar" aria-label="Thế giới và phiên">
+        <form id="new-session">
+          <h2>Phiên mới</h2>
+          <div class="field"><label for="world">Thế giới</label><select id="world" required></select></div>
+          <p id="world-summary" class="muted"></p>
+          <div class="field"><label for="npc">Nhân vật</label><select id="npc" required></select></div>
+          <p id="npc-summary" class="muted"></p>
+          <button type="submit" class="primary">Tạo phiên</button>
+        </form>
+        <section class="saved">
+          <h2>Phiên đã lưu</h2>
+          <div id="sessions"></div>
+        </section>
+      </aside>
+
+      <section class="conversation" aria-label="Hội thoại">
+        <header class="thread-header">
+          <h1 id="thread-title">Playtest nhập vai</h1>
+          <p id="thread-subtitle" class="muted">Chọn một nhân vật để bắt đầu.</p>
+        </header>
+        <div id="history" class="history">
+          <p class="muted">Hội thoại của phiên sẽ hiện ở đây.</p>
+        </div>
+        <div id="pending-turn" class="pending-turn" hidden></div>
+        <div class="composer">
+          <p id="status" role="status" aria-live="polite" class="status"></p>
+          <form id="send-message">
+            <label for="message">Lượt của bạn</label>
+            <textarea id="message" rows="3" required placeholder="Nhân vật của bạn nói hoặc làm gì?"></textarea>
+            <div class="composer-actions">
+              <button id="regenerate" type="button" class="outline" disabled>Tạo lại phản hồi</button>
+              <button id="send" type="submit" class="primary" disabled>Gửi lượt</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <aside class="inspector" aria-label="Thông tin phiên">
+        <details id="context-panel">
+          <summary>Dữ liệu nhập vai</summary>
+          <form id="context-form" hidden>
+            <label>System Prompt<textarea id="system-prompt" rows="9" spellcheck="false"></textarea></label>
+            <button id="reset-system-prompt" type="button" class="outline">Khôi phục prompt mặc định</button>
+            <label>Character Card<textarea id="character-card" rows="8" required></textarea></label>
+            <label>User Persona<textarea id="user-persona" rows="5" required></textarea></label>
+            <label>World Context<textarea id="world-context" rows="6"></textarea></label>
+            <label>Scenario<textarea id="scenario" rows="6"></textarea></label>
+            <button type="submit" class="outline">Lưu và áp dụng cho phiên</button>
+          </form>
+          <p id="context-empty" class="muted">Tạo hoặc mở một phiên để chỉnh dữ liệu.</p>
+        </details>
+        <details id="request-panel">
+          <summary>Context đã gửi</summary>
+          <p id="request-meta" class="muted">Chưa có lượt inference.</p>
+          <div id="request-layers"></div>
+          <details id="request-json" hidden>
+            <summary>JSON payload</summary>
+            <pre id="request-body" tabindex="0"></pre>
+          </details>
+        </details>
+        <details id="baseline-panel">
+          <summary>Golden Baseline</summary>
+          <div id="baselines"></div>
+        </details>
+      </aside>
+    </main>
+
+    <dialog id="config-dialog" aria-labelledby="config-title">
+      <h2 id="config-title">Cấu hình inference</h2>
+      <form id="config-form">
+        <label>Provider
+          <select name="provider">
+            <option value="openai-compatible">OpenAI-compatible</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+        </label>
+        <label>Base URL<input name="base_url" type="url" required placeholder="URL server, gồm /v1 nếu server yêu cầu" /></label>
+        <label>Model ID<input name="model" required /></label>
+        <p id="key-status" class="muted"></p>
+        <div class="fields">
+          <label>Context window<input name="context_window" type="number" min="1" required /></label>
+          <label>Max output tokens<input name="max_output_tokens" type="number" min="1" required /></label>
+          <label>Temperature<input name="temperature" type="number" min="0" max="2" step="any" /></label>
+          <label>Top P<input name="top_p" type="number" min="0" max="1" step="any" /></label>
+          <label>Timeout (giây)<input name="timeout_seconds" type="number" min="0.01" max="900" step="any" value="90" required /></label>
+          <label id="output-field-label">Trường giới hạn output
+            <select name="output_field">
+              <option>max_tokens</option>
+              <option>max_completion_tokens</option>
+            </select>
+          </label>
+        </div>
+        <details class="options">
+          <summary>Streaming và reasoning</summary>
+          <label class="check"><input name="streaming" type="checkbox" /> Streaming</label>
+          <label class="check"><input name="include_stream_usage" type="checkbox" /> Server hỗ trợ báo token usage trong stream</label>
+          <label class="check" id="reasoning-field-label"><input name="reasoning_field" type="checkbox" /> Server hỗ trợ trường reasoning_effort</label>
+          <label>Reasoning effort
+            <select name="reasoning_effort">
+              <option value="">Theo mặc định của model</option>
+              <option>none</option><option>minimal</option><option>low</option>
+              <option>medium</option><option>high</option><option>xhigh</option>
+            </select>
+          </label>
+          <label class="check"><input name="output_includes_reasoning" type="checkbox" checked /> Max output đã bao gồm reasoning</label>
+          <label id="reasoning-reserve-label">Token reasoning dự phòng riêng<input name="reasoning_reserve" type="number" min="0" value="0" required /></label>
+        </details>
+        <p id="config-status" class="status" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close="config-dialog" class="outline">Đóng</button>
+          <button type="submit" class="primary">Lưu cấu hình</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="baseline-dialog" aria-labelledby="baseline-title">
+      <h2 id="baseline-title">Phê duyệt Golden Baseline</h2>
+      <form id="baseline-form">
+        <label>Nhận xét của Product Owner<textarea id="baseline-comment" rows="5" required></textarea></label>
+        <p id="baseline-status" class="status" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close="baseline-dialog" class="outline">Hủy</button>
+          <button type="submit" class="primary">Phê duyệt và lưu</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

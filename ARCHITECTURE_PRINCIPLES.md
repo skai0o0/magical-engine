@@ -15,7 +15,8 @@ L1–L9 có mục tiêu, phạm vi, đặc tả và tiêu chí nghiệm thu riê
 
 ## Inference và chi phí
 
-- Dùng OpenRouter làm cổng duy nhất cho mọi remote model inference, với biến môi trường `OPENROUTER_API_KEY`. Xin phê duyệt trước khi yêu cầu tài khoản hoặc API key bổ sung của nhà cung cấp model.
+- Hỗ trợ OpenRouter và máy chủ OpenAI-compatible qua interface inference nhỏ. Cấu hình provider, endpoint, model và tham số từ bên ngoài source. Chỉ gửi tham số phù hợp với provider được chọn.
+- Giữ thông tin xác thực phía server hoặc trong cấu hình cục bộ. Trong trường hợp lỗi, giữ nguyên lựa chọn provider và để người chơi quyết định có gửi lại hay không.
 - Chỉ cố định lựa chọn model khi yêu cầu quy định.
 - Ưu tiên kiểm thử offline, mock và kiểm thử xác định cho chức năng có thể xác minh bằng các cách đó.
 - Chỉ chạy live inference trong phạm vi nhỏ, với mục đích rõ ràng và ngân sách được Product Owner duyệt. Không tự động phát sinh inference tính phí.

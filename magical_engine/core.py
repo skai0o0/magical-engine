@@ -1,0 +1,216 @@
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from datetime import UTC, datetime
+from time import perf_counter
+from uuid import uuid4
+
+from . import __version__
+from .config import ConfigStore
+from .context import assemble, estimate_input, world_layers
+from .contracts import InferenceError, InferenceProvider
+from .storage import BaselineStore, SessionStore
+
+INLINE_REASONING_MARKERS = ("<think>", "<|channel>thought", "<|channel|>analysis")
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def contains_secret(value, secrets: tuple[str, ...]) -> bool:
+    if isinstance(value, str):
+        return any(secret in value for secret in secrets)
+    if isinstance(value, dict):
+        return any(contains_secret(item, secrets) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_secret(item, secrets) for item in value)
+    return False
+
+
+class LocalError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+class Roleplay:
+    def __init__(
+        self, world: dict, default_system_prompt: str, sessions: SessionStore, baselines: BaselineStore,
+        config: ConfigStore, providers: dict[str, InferenceProvider],
+    ):
+        self.world = world
+        self.default_system_prompt = default_system_prompt
+        self.sessions = sessions
+        self.baselines = baselines
+        self.config = config
+        self.providers = providers
+        self.active_sessions: set[str] = set()
+
+    def create_session(self, world_id: str, npc_id: str) -> dict:
+        npc = self.world["npcs"].get(npc_id)
+        if world_id != self.world["id"] or not npc:
+            raise LocalError("Không tìm thấy thế giới hoặc NPC.", 404)
+        context = {
+            "system_prompt": self.default_system_prompt,
+            "character_card": npc["card"],
+            "user_persona": self.world["user_persona"],
+            **world_layers(self.world, npc),
+        }
+        session = {"id": str(uuid4()), "world_id": world_id, "npc_id": npc_id,
+                   "created_at": now(), "context": context}
+        self.sessions.create(session)
+        return {**session, "turns": []}
+
+    def get_session(self, session_id: str) -> dict:
+        session = self.sessions.get(session_id)
+        if not session:
+            raise LocalError("Không tìm thấy phiên.", 404)
+        context = session["context"]
+        if "scenario" not in context:
+            # Split only the known, unedited default from older sessions.
+            npc = self.world["npcs"].get(session["npc_id"])
+            defaults = world_layers(self.world, npc) if npc and session["world_id"] == self.world["id"] else None
+            if defaults and context["world_context"] == "\n\n".join(defaults.values()):
+                context.update(defaults)
+            else:
+                context["scenario"] = ""
+        return session
+
+    def save_context(self, session_id: str, changes: dict) -> dict:
+        self.check_idle(session_id)
+        session = self.get_session(session_id)
+        self.check_secrets(changes)
+        session["context"].update(changes)
+        self.sessions.save_context(session_id, session["context"])
+        return session
+
+    def check_idle(self, session_id: str) -> None:
+        if session_id in self.active_sessions:
+            raise LocalError("Phiên đang xử lý một lượt. Hãy chờ phản hồi.", 409)
+
+    def check_secrets(self, value) -> None:
+        if contains_secret(value, self.config.secrets()):
+            raise LocalError("Nội dung chứa thông tin xác thực phía server.")
+
+    async def run_turn(
+        self, session_id: str, user_input: str | None, regenerate_id: str | None
+    ) -> AsyncIterator[dict]:
+        self.check_idle(session_id)
+        self.active_sessions.add(session_id)
+        try:
+            async with aclosing(self._infer(session_id, user_input, regenerate_id)) as events:
+                async for event in events:
+                    yield event
+        finally:
+            self.active_sessions.remove(session_id)
+
+    async def _infer(
+        self, session_id: str, user_input: str | None, regenerate_id: str | None
+    ) -> AsyncIterator[dict]:
+        session = self.get_session(session_id)
+        turns = session["turns"]
+        last = turns[-1] if turns else None
+        if regenerate_id is not None:
+            if last is None or last["id"] != regenerate_id:
+                raise LocalError("Chỉ có thể tạo lại phản hồi của lượt cuối đang hiển thị.", 409)
+            sources = last["sources"]
+            history = last["history"]
+            user_input = last["user_input"]
+        else:
+            sources = session["context"]
+            history = [
+                message for turn in turns for message in (
+                    {"role": "user", "content": turn["user_input"]},
+                    {"role": "assistant", "content": turn["response"]},
+                )
+            ]
+        if not user_input or not user_input.strip():
+            raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
+        try:
+            config = self.config.load()
+        except (OSError, ValueError):
+            raise LocalError("Cấu hình inference cục bộ không hợp lệ.") from None
+        if config is None:
+            raise LocalError("Hãy lưu cấu hình inference trước khi gửi.")
+        key = self.config.key(config.provider)
+        if config.provider == "openrouter" and not key:
+            raise LocalError("Cần đặt OPENROUTER_API_KEY phía server để dùng OpenRouter.")
+
+        messages = last["request"]["messages"] if regenerate_id is not None else assemble(sources, history, user_input)
+        self.check_secrets(messages)
+        estimate = estimate_input(messages)
+        budget = {"estimated_input": estimate, "reserved": config.reserved_tokens,
+                  "window": config.context_window}
+        if estimate + config.reserved_tokens > config.context_window:
+            raise LocalError(
+                f"Vượt ngân sách context ước lượng: {estimate} đơn vị input theo byte UTF-8 và định dạng + "
+                f"{config.reserved_tokens} token dự phòng > cửa sổ {config.context_window}. "
+                "Hãy mở phiên mới hoặc chọn context window phù hợp với server.", 422,
+            )
+        adapter = self.providers[config.provider]
+        payload = adapter.payload(config, messages)
+        self.check_secrets(payload)
+        context_snapshot = {"sources": sources, "history": history, "user_input": user_input}
+        yield {"type": "request", "payload": payload, "budget": budget, **context_snapshot}
+
+        started = perf_counter()
+        text = ""
+        delivered = 0
+        metadata = {}
+        secrets = self.config.secrets()
+        async with aclosing(adapter.events(config, payload, key)) as events:
+            async for event in events:
+                self.check_secrets(event)
+                text += event.pop("text", "")
+                if any(secret in text for secret in secrets):
+                    raise InferenceError("Provider đã trả nội dung chứa thông tin xác thực.")
+                lowered = text.lower()
+                if any(marker in lowered for marker in INLINE_REASONING_MARKERS):
+                    raise InferenceError("Provider gửi reasoning cùng lời thoại. Hãy cấu hình server để tách hai trường.")
+                metadata.update(event)
+                if config.streaming:
+                    # Hold partial keys or reasoning delimiters split across chunks.
+                    suffix = max(
+                        (size for content, blocked in (
+                            (text, secrets), (lowered, INLINE_REASONING_MARKERS),
+                        ) for marker in blocked for size in range(1, len(marker))
+                         if content.endswith(marker[:size])), default=0,
+                    )
+                    visible = len(text) - suffix
+                    if visible > delivered:
+                        yield {"type": "delta", "text": text[delivered:visible]}
+                        delivered = visible
+        if not text.strip():
+            raise InferenceError("Provider không trả lời nhập vai có nội dung.")
+        turn = {
+            "id": str(uuid4()), "created_at": now(), "engine_version": __version__,
+            **context_snapshot,
+            "request": payload, "budget": budget, "provider": config.provider,
+            "parameters": config.model_dump(exclude={"base_url"}),
+            "model": metadata.get("model"), "usage": metadata.get("usage"),
+            "latency_ms": round((perf_counter() - started) * 1000),
+            "raw_response": {**metadata, "content": text}, "response": text,
+        }
+        self.check_secrets(turn)
+        if not self.sessions.save_turn(
+            session_id, turn, last["id"] if last else None, regenerate_id is not None,
+        ):
+            raise LocalError("Phiên đã thay đổi. Hãy mở lại trước khi gửi.", 409)
+        yield {"type": "done", "turn": turn}
+
+    def approve(self, session_id: str, turn_id: str, comment: str) -> dict:
+        session = self.get_session(session_id)
+        turn = next((item for item in session["turns"] if item["id"] == turn_id), None)
+        if turn is None:
+            raise LocalError("Không tìm thấy lượt để phê duyệt.", 404)
+        if not comment.strip():
+            raise LocalError("Hãy ghi nhận xét trước khi phê duyệt.")
+        snapshot = {
+            **turn, "id": str(uuid4()), "turn_id": turn_id,
+            "schema_version": 2 if "scenario" in turn["sources"] else 1,
+            "session_id": session_id, "npc_id": session["npc_id"],
+            "world_id": session["world_id"], "comment": comment, "approved_at": now(),
+        }
+        self.check_secrets(snapshot)
+        self.baselines.create(snapshot)
+        return snapshot
