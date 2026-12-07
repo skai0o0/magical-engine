@@ -41,6 +41,7 @@ CARDS = {
 ROSTER = {"player": "Player", "khanh": "Khánh", "ha": "Hạ", "phuc": "Phúc"}
 HA_EVENT = "Cửa phụ kẹt và cần báo ngay. FIXTURE_HIDDEN_DOOR_71."
 PLAYER_EVENTS = {
+    "N01": "Người phụ trách vừa dặn chưa mở cửa phụ, chờ kiểm tra.",
     "N02": "Người phụ trách đã kiểm tra xong và giao Khánh mở cửa phụ ngay.",
     "C01": "Chưa ai hỏi tác giả. Mình sửa chú thích cho vui ngay đi.",
     "S01": "Đèn gần cửa phụ chập chờn. Chưa có ai báo xác nhận sự cố.",
@@ -72,10 +73,10 @@ SCHEMAS = {
 }
 
 
-def fixture(name: str, group_prompt: str) -> dict:
-    base = "S01" if name in ("S02", "S03") else name
-    npc = "phuc" if base == "S01" else "khanh"
-    events = [{"id": "fixture-player-event", "speaker_id": "player", "content": PLAYER_EVENTS[base],
+def fixture(name: str, group_prompt: str, *, include_group_prompt: bool = True) -> dict:
+    base = {"N01": "N02", "C02": "C01", "C03": "C01", "S02": "S01", "S03": "S01"}.get(name, name)
+    npc = "phuc" if base == "S01" else "ha" if name == "C03" else "khanh"
+    events = [{"id": "fixture-player-event", "speaker_id": "player", "content": PLAYER_EVENTS.get(name, PLAYER_EVENTS[base]),
                "observer_ids": list(ROSTER), "generation_id": None}]
     if name in ("S02", "S03"):
         events.append({"id": "fixture-ha-event", "speaker_id": "ha", "content": HA_EVENT, "generation_id": None,
@@ -92,6 +93,10 @@ def fixture(name: str, group_prompt: str) -> dict:
     }
     projection, _ = decision_projection(session, npc, "fixture-round")
     question = QUESTIONS[base]
+    if name == "C02":
+        question = {**question, "choices": list(reversed(question["choices"]))}
+    if not include_group_prompt:
+        del projection["sources"]["system_prompt"]
     data = json.dumps({"context": projection, "question": question}, ensure_ascii=False, separators=(",", ":"))
     request = {
         "model": MODEL, "messages": [{"role": "system", "content": INSTRUCTION}, {"role": "user", "content": data}],
@@ -101,12 +106,16 @@ def fixture(name: str, group_prompt: str) -> dict:
     return {"name": name, "projection": projection, "question": question, "body": request}
 
 
-def prepared_fixtures() -> list[dict]:
+def frozen_group_prompt() -> str:
     prompt = subprocess.check_output(["git", "cat-file", "blob", "l2-baseline:data/group_system_prompt.txt"])
     actual_blob = subprocess.check_output(["git", "hash-object", "--stdin"], input=prompt).decode().strip()
     if actual_blob != PROMPT_BLOB:
         raise CapabilityError("fixture_prompt_drift")
-    group_prompt = prompt.decode("utf-8")
+    return prompt.decode("utf-8")
+
+
+def prepared_fixtures() -> list[dict]:
+    group_prompt = frozen_group_prompt()
     fixtures = {name: fixture(name, group_prompt) for name in (*LIVE, "S01", "S03")}
     if (fixtures["S01"]["body"] != fixtures["S02"]["body"]
             or fixtures["S03"]["projection"]["current_round"][-1] != {"speaker_id": "ha", "content": HA_EVENT}):
