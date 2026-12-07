@@ -1,0 +1,17 @@
+# Thông tin xác thực và cấu hình môi trường cục bộ
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Trạng thái và dữ liệu cục bộ
+.local/
+*.local
+*.log
+
+# Tệp hệ điều hành
+.DS_Store
+Thumbs.db

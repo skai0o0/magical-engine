@@ -1,0 +1,18 @@
+# Quy tắc làm việc dành cho AI agents
+
+## Clean-room development
+
+Chỉ dùng yêu cầu và tài liệu Nem cung cấp trực tiếp cho Magical Engine. Giữ dự án trong thư mục và Git repository riêng. Không tìm kiếm, đọc, clone hoặc tái sử dụng codebase, lịch sử hội thoại, đặc tả, danh sách agent hay kiến trúc của dự án roleplay tiền nhiệm. Không mang quyết định kỹ thuật từ dự án khác sang hoặc sửa đổi, xóa bất kỳ dự án cũ nào.
+
+## Vai trò
+
+- **Product Owner — Nem.** Định hướng sản phẩm, cung cấp yêu cầu cho từng Level, phê duyệt thiết kế và quyết định kiến trúc quan trọng, trực tiếp nghiệm thu trải nghiệm và quyết định thời điểm chuyển Level.
+- **Lead Developer — Work.** Phân tích, thiết kế, trực tiếp triển khai, quản lý source code và tài liệu, kiểm thử, debug và bảo toàn tính nhất quán của kiến trúc. Lead Developer phải hiểu codebase và chịu trách nhiệm về mọi thay đổi cuối cùng.
+- **Specialist Engineer — Codex.** Hỗ trợ có chủ đích khi cần điều tra lỗi khó, truy vết nguyên nhân, phân tích sâu một phần codebase, kiểm tra độc lập, sửa lỗi có tiêu chí rõ ràng hoặc phân tích hiệu năng và tính đúng đắn. Lead Developer giới hạn phạm vi và kiểm tra kết quả. Không mặc định giao việc cho agent hoặc giao toàn bộ Level hay kiến trúc cho Codex.
+
+## Yêu cầu mới và nghiệm thu
+
+- Đọc [hiện trạng dự án](PROJECT_STATE.md) và [nguyên tắc kiến trúc](ARCHITECTURE_PRINCIPLES.md) trước khi triển khai.
+- Xác định phạm vi và phân biệt yêu cầu bắt buộc với đề xuất kỹ thuật. Nêu điểm chưa rõ có thể ảnh hưởng đến kiến trúc, trình bày đánh đổi giữa các phương án khả thi và chờ phê duyệt theo quy trình của Level. Nêu rõ các giả định.
+- Chỉ tạo đặc tả trong `specs/` và tiêu chí nghiệm thu trong `acceptance/` khi Level tương ứng bắt đầu. Cập nhật hiện trạng và ghi các quyết định kỹ thuật quan trọng sau khi được phê duyệt.
+- Khi báo cáo, nêu thay đổi đã thực hiện, bằng chứng kiểm chứng, giới hạn, vấn đề còn lại và các quyết định tự đưa ra. Chỉ ghi nhận nghiệm thu sau khi Product Owner trực tiếp xác nhận.
