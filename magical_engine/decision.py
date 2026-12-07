@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from copy import deepcopy
 from decimal import Decimal
 from fractions import Fraction
@@ -27,6 +28,12 @@ class DecisionRequestError(LocalError):
     def __init__(self, message: str, status: int = 422, code: str = "invalid_request"):
         super().__init__(message, status)
         self.code = code
+
+
+def check_decision_credential(value: dict) -> None:
+    key = os.getenv("MAGICAL_ENGINE_DECISION_API_KEY")
+    if key and json.dumps(key, ensure_ascii=False)[1:-1] in json.dumps(value, ensure_ascii=False):
+        raise DecisionRequestError("Dữ liệu Decision chứa credential.")
 
 
 class QuestionFields(BaseModel):
@@ -210,6 +217,7 @@ class DecisionFoundation:
         try:
             projection, trace = decision_projection(self.engine.get_session(session_id), npc_id, round_id)
             self.engine.check_secrets(projection)
+            check_decision_credential(projection)
         except ContextSelectionError as error:
             raise DecisionRequestError(str(error), 404) from None
         except LocalError as error:
@@ -222,6 +230,7 @@ class DecisionFoundation:
         payload = {"context": projection, "question": question}
         try:
             self.engine.check_secrets(question)
+            check_decision_credential(question)
             size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         except UnicodeError:
             raise DecisionRequestError("Decision chứa Unicode không hợp lệ.") from None

@@ -19,7 +19,9 @@ from .config import ConfigStore, ProviderConfig
 from .contracts import InferenceError
 from .core import GROUP_REGENERATE_UNAVAILABLE, LocalError, Roleplay
 from .decision import DecisionFoundation, DecisionInput, DecisionRequestError, unique_json_keys
+from .decision_routes import LiveDebug, router as decision_router
 from .inference import OpenAICompatible, OpenRouter
+from .live_decision import LiveDecisions
 from .storage import BaselineStore, DecisionSnapshotStore, SessionStore
 from .visibility import session_view
 
@@ -152,9 +154,11 @@ def create_app(
             application.state.decisions = DecisionFoundation(
                 application.state.engine, DecisionSnapshotStore(data_dir / "decision-snapshots"),
             )
+            application.state.live_decisions = LiveDecisions(data_dir, application.state.decisions, client)
             yield
 
-    app = FastAPI(title="Magical Engine · L3.1", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L3.3.1", lifespan=lifespan)
+    app.include_router(decision_router)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -177,7 +181,7 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, error: RequestValidationError):
-        if request.url.path.endswith("/decisions"):
+        if request.url.path.endswith(("/decisions", "/live-decisions", "/live-decision-preview")):
             return JSONResponse({"detail": "Câu hỏi hoặc dữ liệu Decision không hợp lệ.",
                                  "code": "invalid_request", "adapter_calls": 0}, 422)
         # Keep offending values and Pydantic input out of the response and logs.
@@ -287,12 +291,13 @@ def create_app(
         return await decisions.evaluate(str(session_id), str(round_id), input)
 
     @app.get("/api/sessions/{session_id}/rounds/{round_id}/decisions")
-    async def list_decisions(session_id: UUID, round_id: UUID, npc_id: str, decisions: DebugDecisions):
-        return decisions.list(str(session_id), str(round_id), npc_id)
+    async def list_decisions(session_id: UUID, round_id: UUID, npc_id: str, live: LiveDebug):
+        return live.history(str(session_id), str(round_id), npc_id)
 
     @app.get("/api/sessions/{session_id}/decisions/{decision_id}")
-    async def read_decision(session_id: UUID, decision_id: UUID, decisions: DebugDecisions):
-        return decisions.read(str(session_id), decision_id)
+    async def read_decision(session_id: UUID, decision_id: UUID, live: LiveDebug):
+        result = live.read(str(session_id), decision_id)
+        return JSONResponse(result, status_code=202 if result.get("status") == "pending" else 200)
 
     @app.put("/api/sessions/{session_id}/generation-mode")
     async def edit_generation_mode(

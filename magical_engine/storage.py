@@ -635,4 +635,6 @@ class DecisionSnapshotStore:
                     "id": snapshot["id"], "created_at": snapshot["created_at"],
                     "kind": snapshot["question"]["kind"], "failed": snapshot["error"] is not None,
                 })
+                if snapshot.get("schema_version") == 2:
+                    matches[-1]["mode"] = "live"
         return sorted(matches, key=lambda item: (item["created_at"], item["id"]), reverse=True)

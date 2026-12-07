@@ -204,9 +204,35 @@ const decisionKind = get<HTMLSelectElement>("decision-kind");
 const decisionSaved = get<HTMLSelectElement>("decision-saved");
 const decisionResult = get("decision-result");
 const decisionStatus = get("decision-status");
+const decisionMode = get<HTMLSelectElement>("decision-mode");
+const decisionCatalog = get<HTMLSelectElement>("decision-catalog");
+const decisionConfigDialog = get<HTMLDialogElement>("decision-config-dialog");
+const decisionConfigForm = get<HTMLFormElement>("decision-config-form");
+const decisionGrantForm = get<HTMLFormElement>("decision-grant-form");
+const decisionConfigStatus = get("decision-config-status");
+
+interface LivePreview {
+  preview_id: string | null; projection: object; request: object | null;
+  budget: { prompt_estimate: number | null; prompt_exact: number | null; output_cap: number | null };
+  grant: DecisionGrant | null; ready: boolean; reasons: string[];
+}
+
+interface DecisionGrant {
+  id: string; state: string; remaining: Record<string, number>; reserved: Record<string, number>;
+}
+
+interface DecisionProfileStatus {
+  profile: (Record<string, unknown> & { revision: string; budget_policy: Record<string, number> }) | null;
+  grant: DecisionGrant | null; ready: boolean; reasons: string[]; credential_present: boolean;
+}
+
+let livePreview: LivePreview | null = null;
+let confirmationId: string | null = null;
+let liveConfiguration: DecisionProfileStatus | null = null;
+let configRequest: AbortController | null = null;
 
 interface DecisionListItem {
-  id: string; created_at: string; kind: string; failed: boolean;
+  id: string; created_at: string; kind: string; failed: boolean; mode?: "live";
 }
 
 interface DecisionSnapshot {
@@ -218,6 +244,10 @@ interface DecisionSnapshot {
   value_source: string | null;
   latency_ms: number;
   usage: Record<string, number> | null;
+  mode?: "live";
+  status?: "pending";
+  stale?: boolean;
+  adapter?: { model: string | null };
 }
 
 let worlds: World[] = [];
@@ -280,12 +310,26 @@ function syncDecisionControls(group: GroupSession | null) {
   previewOptions(decisionRound, rounds, openGroupRound()?.id ?? group.rounds.at(-1)?.id);
   const scoped = !!decisionNpc.value && !!decisionRound.value;
   const locked = busy || !!decisionRequest;
+  const live = decisionMode.value === "live";
+  get<HTMLButtonElement>("open-decision-config").disabled = locked;
+  decisionMode.disabled = locked;
+  decisionCatalog.disabled = locked;
+  const offlineFields = get<HTMLFieldSetElement>("decision-offline-fields");
+  offlineFields.hidden = live;
+  offlineFields.disabled = live;
+  get("decision-catalog-field").hidden = !live;
   decisionNpc.disabled = busy || !members.length;
   decisionRound.disabled = busy || !rounds.length;
   get("decision-empty").hidden = !!rounds.length;
   for (const id of ["decision-preview", "decision-evaluate", "decision-list", "decision-read"]) {
     get<HTMLButtonElement>(id).disabled = !scoped || locked || (id === "decision-read" && !decisionSaved.value);
   }
+  if (live) {
+    get<HTMLButtonElement>("decision-preview").disabled ||= !decisionCatalog.value;
+    get<HTMLButtonElement>("decision-evaluate").disabled ||= !livePreview?.preview_id;
+  }
+  get("decision-evaluate").textContent = live ? "Xác nhận đánh giá live" : "Đánh giá offline";
+  get("decision-preview").textContent = live ? "Xem request và ngân sách" : "Xem Decision Context";
   decisionSaved.disabled = locked || !decisionSaved.options.length;
   const noul = decisionKind.value === "noul";
   get("decision-anchors").hidden = !noul;
@@ -300,12 +344,19 @@ function syncDecisionControls(group: GroupSession | null) {
 function resetDecisionResult() {
   decisionRequest?.abort();
   decisionRequest = null;
+  livePreview = null;
+  confirmationId = null;
   decisionSaved.replaceChildren();
   decisionResult.replaceChildren();
   showStatus(decisionStatus, "");
 }
 
 function clearDecisionInspector() {
+  configRequest?.abort();
+  configRequest = null;
+  if (decisionConfigDialog.open) decisionConfigDialog.close();
+  liveConfiguration = null;
+  decisionCatalog.replaceChildren();
   resetDecisionResult();
   decisionForm.reset();
   decisionQuestionId = "";
@@ -321,6 +372,8 @@ async function inspectDecision(action: "preview" | "evaluate" | "list" | "read")
   const group = session;
   const npc = decisionNpc.value;
   const round = decisionRound.value;
+  const live = decisionMode.value === "live";
+  if (action === "evaluate" && live && !livePreview?.preview_id) return;
   const scope = `/api/sessions/${group.id}`;
   const roundPath = `${scope}/rounds/${round}`;
   const query = new URLSearchParams({ npc_id: npc, view: "authoritative" });
@@ -331,7 +384,26 @@ async function inspectDecision(action: "preview" | "evaluate" | "list" | "read")
   showStatus(decisionStatus, "Đang đọc dữ liệu Decision…");
   syncDecisionControls(group);
   try {
-    if (action === "preview") {
+    if (action === "preview" && live) {
+      livePreview = null;
+      confirmationId = null;
+      const [question_id, version] = decisionCatalog.value.split("@");
+      const preview = await api<LivePreview>(historyPath(roundPath + "/live-decision-preview"), "POST", {
+        npc_id: npc, question_id, question_version: Number(version),
+      }, controller.signal);
+      if (current()) {
+        livePreview = preview;
+        confirmationId = preview.preview_id ? crypto.randomUUID() : null;
+        const budget = preview.budget;
+        decisionResult.append(decisionJson("Decision Context", preview.projection, false),
+          decisionJson("Request đã loại credential", preview.request, false),
+          decisionJson("Ngân sách còn lại", preview.grant?.remaining ?? null, false));
+        showStatus(decisionStatus,
+          "Prompt exact: " + (budget.prompt_exact ?? "chưa khả dụng") + " · Ước lượng: " + (budget.prompt_estimate ?? "—")
+          + " · Output cap: " + (budget.output_cap ?? "—") + (preview.ready ? "" : " · " + preview.reasons.join(", ")),
+          !preview.ready);
+      }
+    } else if (action === "preview") {
       const projection = await api<object>(`${roundPath}/decision-context?${query}`, "GET", undefined, controller.signal);
       if (current()) {
         decisionResult.append(decisionJson("Decision Context", projection, true));
@@ -341,22 +413,36 @@ async function inspectDecision(action: "preview" | "evaluate" | "list" | "read")
       const items = await api<DecisionListItem[]>(`${roundPath}/decisions?${query}`, "GET", undefined, controller.signal);
       if (current()) {
         decisionSaved.replaceChildren(...items.map(item => new Option(
-          `${dateFormatter.format(new Date(item.created_at))} · ${item.kind} · ${item.failed ? "Lỗi" : "Đạt"} · ${item.id.slice(0, 8)}`, item.id,
+          `${dateFormatter.format(new Date(item.created_at))} · ${item.mode === "live" ? "Live" : "Offline"} · ${item.kind} · ${item.failed ? "Lỗi" : "Đạt"} · ${item.id.slice(0, 8)}`, item.id,
         )));
         showStatus(decisionStatus, items.length ? `${items.length} snapshot đã lưu.` : "Chưa có snapshot cho NPC và Round này.");
       }
     } else {
-      const snapshot = action === "read"
+      const snapshot = action === "evaluate" && live
+        ? await api<DecisionSnapshot>(historyPath(roundPath + "/live-decisions"), "POST", {
+            preview_id: livePreview?.preview_id, confirmation_id: confirmationId,
+          }, controller.signal)
+        : action === "read"
         ? await api<DecisionSnapshot>(`${scope}/decisions/${decisionSaved.value}?view=authoritative`, "GET", undefined, controller.signal)
         : await api<DecisionSnapshot>(`${roundPath}/decisions?view=authoritative`, "POST", decisionInput(npc), controller.signal);
       if (current()) {
+        if (action === "evaluate" && live) livePreview = null;
+        if (snapshot.status === "pending") {
+          decisionSaved.prepend(new Option("Đang xử lý", snapshot.id));
+          decisionSaved.value = snapshot.id;
+          showStatus(decisionStatus, "Đang xử lý. Chọn Đọc snapshot để kiểm tra lại.");
+          return;
+        }
         decisionResult.append(
           decisionJson("Decision Context", snapshot.projection, false),
           decisionJson("Kết quả Decision", snapshot.result ?? snapshot.error, true),
           decisionJson("Snapshot JSON đã lưu", snapshot, false),
         );
-        const source = snapshot.value_source === "ordinal" ? "thang thứ tự (ordinal)" : "điểm do fixture gán";
-        const metadata = `Fixture offline · ${snapshot.latency_ms} ms · ${snapshot.usage ? "Có usage" : "Chưa có usage"}`;
+        const source = snapshot.value_source === "ordinal" ? "thang thứ tự (ordinal)"
+          : snapshot.mode === "live" ? "điểm do model gán (model-assigned score)" : "điểm do fixture gán";
+        const metadata = (snapshot.mode === "live" ? "Live Model · " + snapshot.adapter?.model : "Fixture offline")
+          + " · " + (snapshot.latency_ms ?? "—") + " ms · " + (snapshot.usage ? "Có usage" : "Chưa có usage")
+          + (snapshot.stale ? " · Context đã thay đổi" : "");
         showStatus(decisionStatus, snapshot.error
           ? `${metadata} · Lỗi ${snapshot.error.code}` : `${metadata} · ${source}`, !!snapshot.error);
         if (action === "evaluate") {
@@ -391,6 +477,144 @@ function decisionInput(npc_id: string) {
   });
   return { npc_id, fixture, question: { ...question, [kind === "choice" ? "choices" : "levels"]: options } };
 }
+
+const decisionPolicyFields = ["per_input_prompt_tokens", "per_input_completion_tokens", "max_dispatches",
+  "total_prompt_tokens", "total_completion_tokens"];
+
+function renderDecisionConfiguration(value: DecisionProfileStatus, fill = false) {
+  liveConfiguration = value;
+  const profile = value.profile;
+  if (fill) {
+    decisionConfigForm.reset();
+    for (const [name, data] of Object.entries({ ...profile, ...profile?.budget_policy })) {
+      const field = decisionConfigForm.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | null;
+      if (!field) continue;
+      if (field instanceof HTMLInputElement && field.type === "checkbox") field.checked = data === true;
+      else field.value = String(data);
+    }
+    decisionGrantForm.reset();
+  }
+  const issue = get<HTMLButtonElement>("issue-decision-grant");
+  issue.disabled = !profile;
+  issue.textContent = value.grant ? "Thay thế ngân sách" : "Cấp ngân sách";
+  get<HTMLButtonElement>("revoke-decision-grant").disabled = !value.grant;
+  const remaining = value.grant?.remaining;
+  const budget = remaining
+    ? "Grant " + value.grant?.state + " · còn " + remaining.max_dispatches + " request, "
+        + remaining.total_prompt_tokens + " prompt, " + remaining.total_completion_tokens + " completion token"
+    : "Chưa cấp ngân sách";
+  showStatus(decisionConfigStatus,
+    (value.ready ? "Cấu hình sẵn sàng; cần kiểm tra exact token trên preview" : value.reasons.join(", "))
+    + " · Credential Decision: " + (value.credential_present ? "đã có" : "chưa có hoặc endpoint không cần")
+    + " · " + budget);
+}
+
+async function decisionConfigAction(action: (signal: AbortSignal) => Promise<DecisionProfileStatus>, fill = false) {
+  if (!authoritativeHistory || configRequest) return;
+  const controller = new AbortController();
+  configRequest = controller;
+  const dialogs = [decisionConfigForm, decisionGrantForm];
+  dialogs.forEach(form => form.inert = true);
+  try {
+    const value = await action(controller.signal);
+    if (configRequest === controller && authoritativeHistory && decisionConfigDialog.open) {
+      renderDecisionConfiguration(value, fill);
+      resetDecisionResult();
+      syncDecisionControls(session?.mode === "group" ? session : null);
+    }
+  } catch (error) {
+    if (configRequest === controller) showStatus(decisionConfigStatus, errorMessage(error), true);
+  } finally {
+    if (configRequest === controller) {
+      configRequest = null;
+      dialogs.forEach(form => form.inert = false);
+    }
+  }
+}
+
+get<HTMLButtonElement>("open-decision-config").onclick = () => {
+  if (!authoritativeHistory) return;
+  decisionConfigDialog.showModal();
+  showStatus(decisionConfigStatus, "Đang đọc cấu hình Decision…");
+  void decisionConfigAction(signal => api<DecisionProfileStatus>(historyPath("/api/decision-inference"),
+    "GET", undefined, signal), true);
+};
+decisionConfigDialog.addEventListener("close", () => {
+  configRequest?.abort();
+  configRequest = null;
+  decisionConfigForm.inert = false;
+  decisionGrantForm.inert = false;
+});
+decisionConfigForm.onsubmit = event => {
+  event.preventDefault();
+  const data = new FormData(decisionConfigForm);
+  const budget_policy = Object.fromEntries(decisionPolicyFields.map(name => [name, Number(data.get(name))]));
+  const profile = {
+    enabled: data.has("enabled"), provider: data.get("provider"), base_url: data.get("base_url"),
+    model: data.get("model"), context_window: Number(data.get("context_window")),
+    max_output_tokens: Number(data.get("max_output_tokens")), temperature: Number(data.get("temperature")),
+    timeout_ms: Number(data.get("timeout_ms")), credential_mode: data.get("credential_mode"),
+    thinking: "off", structured_output: "json_schema", budget_policy,
+    expected_revision: liveConfiguration?.profile?.revision ?? null,
+  };
+  void decisionConfigAction(signal => api<DecisionProfileStatus>(historyPath("/api/decision-inference"), "PUT", profile, signal));
+};
+decisionGrantForm.onsubmit = event => {
+  event.preventDefault();
+  const profile = liveConfiguration?.profile;
+  const grant = liveConfiguration?.grant;
+  if (!authoritativeHistory || !profile || !window.confirm(grant ? "Thay thế grant Decision hiện tại?" : "Cấp grant Decision mới?")) return;
+  const data = new FormData(decisionGrantForm);
+  const limits = Object.fromEntries(decisionPolicyFields.slice(2).map(name => [name, Number(data.get(name))]));
+  void decisionConfigAction(async signal => {
+    await api(historyPath("/api/decision-grant"), "POST", {
+      ...limits, profile_revision: profile.revision, expected_grant_id: grant?.id ?? null,
+    }, signal);
+    return api<DecisionProfileStatus>(historyPath("/api/decision-inference"), "GET", undefined, signal);
+  });
+};
+get<HTMLButtonElement>("revoke-decision-grant").onclick = () => {
+  const grant = liveConfiguration?.grant;
+  if (!authoritativeHistory || !grant || !window.confirm("Thu hồi grant Decision hiện tại?")) return;
+  void decisionConfigAction(async signal => {
+    await request(historyPath("/api/decision-grant/" + grant.id), "DELETE", undefined, signal);
+    return api<DecisionProfileStatus>(historyPath("/api/decision-inference"), "GET", undefined, signal);
+  });
+};
+
+decisionMode.onchange = async () => {
+  resetDecisionResult();
+  if (!authoritativeHistory || session?.mode !== "group") return;
+  syncDecisionControls(session);
+  if (decisionMode.value !== "live") return;
+  const id = session.id;
+  const controller = new AbortController();
+  decisionRequest = controller;
+  const current = () => decisionRequest === controller && authoritativeHistory && session?.id === id;
+  try {
+    const [catalog, profile] = await Promise.all([
+      api<{kind: string; text: string; question_id: string; question_version: number}[]>(
+        historyPath("/api/decision-questions"), "GET", undefined, controller.signal),
+      api<DecisionProfileStatus>(historyPath("/api/decision-inference"), "GET", undefined, controller.signal),
+    ]);
+    if (!current()) return;
+    decisionCatalog.replaceChildren(...catalog.map(item => new Option(item.kind + " · " + item.text,
+      item.question_id + "@" + item.question_version)));
+    showStatus(decisionStatus, profile.ready ? "Xem request và ngân sách trước khi xác nhận."
+      : "Live chưa sẵn sàng · " + profile.reasons.join(", "), !profile.ready);
+  } catch (error) {
+    if (current()) showStatus(decisionStatus, errorMessage(error), true);
+  } finally {
+    if (current()) {
+      decisionRequest = null;
+      syncDecisionControls(session?.mode === "group" ? session : null);
+    }
+  }
+};
+decisionCatalog.onchange = () => {
+  resetDecisionResult();
+  syncDecisionControls(session?.mode === "group" ? session : null);
+};
 
 function decisionJson(label: string, value: unknown, open: boolean) {
   const detail = element("details", "", "context-layer");
@@ -798,6 +1022,7 @@ function renderParticipants(group: GroupSession | null) {
           const path = `${sessionPath()}/characters/${encodeURIComponent(member.character_id)}/card`;
           const saved = await api<{ card: string }>(path, "PUT", { card });
           current.card = saved.card;
+          if (livePreview) resetDecisionResult();
         }
         showStatus(status, `Đã lưu Character Card của ${member.name}.`);
       });
@@ -953,6 +1178,7 @@ async function saveContextIfChanged() {
       .filter(key => shared[key] !== previous[key]).map(key => [key, shared[key]]));
     if (Object.keys(changes).length) {
       session = await api<GroupSession>(historyPath(sessionPath() + "/context"), "PUT", changes);
+      if (livePreview) resetDecisionResult();
     }
     get("solo-prompt-notice").hidden = session.mode !== "group" || !session.uses_solo_prompt;
     return;

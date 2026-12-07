@@ -122,3 +122,11 @@ Technical Advisor nghiệm thu benchmark tại `aeddf2a6f3dc32678ef716d5f7baad09
 P+ tăng chênh lệch N02 − N01 từ +0,20 lên +0,70 và là biến thể duy nhất có N02 nghiêng về 1 trong fixture này. Mức tăng `ask` ở C03 so với C01 là +0,15 với P+ và +0,05 với P−. P+ đạt `edit < wait` trong C01, còn `ask` vẫn đứng đầu. Cả hai biến thể ghi nhận Score tăng một bậc khi Event khả kiến được thêm vào. P+ có TVD cao hơn khi đảo thứ tự Choice, dùng nhiều token hơn và có latency HTTP trung bình cao hơn khoảng 21,3% trong benchmark. Kết quả đủ để chọn một mốc nghiên cứu ban đầu cho bộ fixture này.
 
 Thiết kế tích hợp sẽ dùng Decision inference profile độc lập với Roleplay inference profile và cấu hình model/provider từ bên ngoài. Tái sử dụng Decision Contract, projection khả kiến, validator và snapshot L3.1. Noul và Choice giữ `model_assigned_score`, Score giữ ngữ nghĩa ordinal. Calibration cần nghiên cứu riêng. Giữ Context Isolation và pipeline L2. Live adapter cần review thiết kế riêng trước implementation. [Hồ sơ nghiệm thu và checksum](acceptance/L3.2-decision-model-research.md#nghiệm-thu-kỹ-thuật-và-baseline-nghiên-cứu)
+
+## D-017 · Live Decision Adapter thủ công và quota bền vững
+
+Theo thiết kế Advisor duyệt tại `ccd1d1c`, L3.3.1 dùng profile và credential Decision riêng. Live chỉ nhận câu hỏi Engine quản lý và giữ cách nhập câu hỏi của Offline Fixture. Adapter dùng P+, schema theo primitive và validator L3.1. Xác nhận ràng buộc theo snapshot projection, request và quota. Decision không ghi vào lịch sử hội thoại.
+
+Grant do người vận hành cấp, thu hồi hoặc thay thế riêng và gắn với profile revision. Journal SQLite ghi reservation trước dispatch. Khóa tiến trình độc lập giúp phân biệt lượt còn chạy với lượt bị gián đoạn. Restart giữ quota và lưu outcome không rõ thay vì replay. Snapshot live v2 giữ cùng kho với v1, không sửa file v1.
+
+Exact counter chạy helper vocabulary-only với tokenizer/template đã ghim và GGUF metadata. Kiểm tra offline trên build Colab khớp 16 prompt count nghiên cứu và một projection Unicode động. Backend Windows cần provision helper và binding trước khi live khả dụng. Quyết định tích hợp tiếp theo chờ source review và smoke test live phải được duyệt riêng. [Đặc tả](specs/L3.3.1-live-decision-adapter.md) · [Kiểm thử](acceptance/L3.3.1-live-decision-adapter.md)
