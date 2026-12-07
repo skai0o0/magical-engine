@@ -126,6 +126,52 @@
           <p id="context-preview-empty" class="muted" hidden>Chưa có Round để xem trước.</p>
           <div id="context-preview-result" aria-live="polite"></div>
         </details>
+        <details id="decision-panel" hidden>
+          <summary>Decision Inspector (debug)</summary>
+          <p class="muted">Kết quả từ fixture offline. Không gọi inference AI. Văn bản tự nhập có thể chứa thông tin riêng tư và được lưu trong snapshot cục bộ.</p>
+          <form id="decision-form">
+            <label>NPC đánh giá<select id="decision-npc"></select></label>
+            <label>Round đánh giá<select id="decision-round"></select></label>
+            <label>Kiểu quyết định
+              <select id="decision-kind">
+                <option value="noul">Noul</option>
+                <option value="choice">Choice</option>
+                <option value="score">Score</option>
+              </select>
+            </label>
+            <label>Câu hỏi Decision<textarea id="decision-question" rows="3" required maxlength="4000"></textarea></label>
+            <div id="decision-anchors">
+              <label>Ý nghĩa của 0<input id="decision-zero" value="Không" maxlength="300" required /></label>
+              <label>Ý nghĩa của 1<input id="decision-one" value="Có" maxlength="300" required /></label>
+            </div>
+            <label id="decision-options-field" hidden>
+              <span id="decision-options-label">Lựa chọn</span>
+              <textarea id="decision-options" rows="3" placeholder="wait: Chờ&#10;act: Hành động" aria-describedby="decision-options-help"></textarea>
+            </label>
+            <p id="decision-options-help" class="muted" hidden>Mỗi dòng gồm ID, dấu hai chấm và mô tả. Với Score, nhập từ mức thấp tới cao.</p>
+            <label>Tình huống fixture
+              <select id="decision-fixture">
+                <option value="complete">Kết quả hợp lệ</option>
+                <option value="invalid_response">Kết quả sai contract</option>
+                <option value="timeout">Timeout</option>
+                <option value="provider_error">Lỗi provider giả lập</option>
+                <option value="interrupted">Phản hồi bị ngắt</option>
+              </select>
+            </label>
+            <div class="composer-actions">
+              <button id="decision-preview" type="button" class="outline" disabled>Xem Decision Context</button>
+              <button id="decision-evaluate" type="submit" class="primary" disabled>Đánh giá offline</button>
+            </div>
+          </form>
+          <p id="decision-empty" class="muted" hidden>Chưa có Round để đánh giá.</p>
+          <p id="decision-status" role="status" class="status"></p>
+          <div id="decision-result"></div>
+          <div class="composer-actions">
+            <button id="decision-list" type="button" class="outline" disabled>Tải danh sách snapshot</button>
+          </div>
+          <label>Decision Snapshot đã lưu<select id="decision-saved"></select></label>
+          <button id="decision-read" type="button" class="outline" disabled>Đọc snapshot</button>
+        </details>
         <details id="request-panel">
           <summary>Context đã gửi</summary>
           <p id="request-meta" class="muted">Chưa có lượt inference.</p>

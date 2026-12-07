@@ -102,3 +102,9 @@ Ba baseline nghiên cứu cục bộ lưu Authoritative Event History và 13 sna
 Product Owner Nem chính thức phê duyệt kết quả L2.5 và chọn Session C · Isolated Sequential làm Primary Golden Baseline cho Level 2. Bản chính thức lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`, giữ nguyên 6 Generation Snapshot và Authoritative History của cả hai Round. Bản này ghi nguồn và SHA-256 của baseline nghiên cứu được dùng để đối chiếu.
 
 Giữ Session B · Full-context Sequential làm Reference Baseline và Session A · Batch làm Experimental Baseline, gồm báo cáo lượt Batch lỗi. Golden Baseline L1 và các baseline nghiên cứu giữ nguyên. Đóng băng source bằng annotated tag `l2-baseline`. Chờ đặc tả L3 từ Nem và Technical Advisor. [Nghiệm thu L2.5](acceptance/L2.5-comparison-golden-baseline.md)
+
+## D-014 · Decision Foundation offline
+
+Technical Advisor chấp nhận thiết kế tại `3237624` và Nem phê duyệt triển khai L3.1. Contract giữ Noul trong `[0,1]`, Choice theo đúng tập ID với dung sai `1e-6`, và Score theo ID mức ordinal. Kiểm tra dùng số hữu tỷ từ các giá trị thập phân JSON. Nguồn giá trị của fixture do Engine gắn, gồm `model_assigned_score` hoặc `ordinal`. Xác suất đã hiệu chỉnh dành cho nghiên cứu sau.
+
+Decision tái sử dụng projection khả kiến của một NPC từ L2. Adapter offline nhận projection và câu hỏi. Metadata truy vết nằm riêng trong snapshot. Đánh giá chỉ đọc Event History và Round, với tối đa một lần gọi adapter. Snapshot ghi nguyên tử ở thư mục JSON cục bộ, tách khỏi SQLite và Golden Baseline. Chỉ Authoritative Debug View được xem context, đánh giá hoặc đọc snapshot. Việc chọn model và điều phối tự động thuộc các milestone sau. [Đặc tả L3.1](specs/L3.1-decision-foundation.md)

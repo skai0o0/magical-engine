@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
@@ -18,8 +18,9 @@ from starlette.staticfiles import StaticFiles
 from .config import ConfigStore, ProviderConfig
 from .contracts import InferenceError
 from .core import GROUP_REGENERATE_UNAVAILABLE, LocalError, Roleplay
+from .decision import DecisionFoundation, DecisionInput, DecisionRequestError, unique_json_keys
 from .inference import OpenAICompatible, OpenRouter
-from .storage import BaselineStore, SessionStore
+from .storage import BaselineStore, DecisionSnapshotStore, SessionStore
 from .visibility import session_view
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -100,6 +101,15 @@ def get_engine(request: Request) -> Roleplay:
     return request.app.state.engine
 
 
+def get_debug_decisions(request: Request, view: HistoryView = "player") -> DecisionFoundation:
+    if view != "authoritative":
+        raise LocalError("Không tìm thấy dữ liệu Decision.", 404)
+    return request.app.state.decisions
+
+
+DebugDecisions = Annotated[DecisionFoundation, Depends(get_debug_decisions)]
+
+
 def turn_response(source: AsyncGenerator[dict, None], group_mode: str | None = None) -> StreamingResponse:
     async def stream() -> AsyncIterator[str]:
         try:
@@ -139,9 +149,12 @@ def create_app(
                 {"openai-compatible": OpenAICompatible(client), "openrouter": OpenRouter(client)},
                 group_setup, group_prompt,
             )
+            application.state.decisions = DecisionFoundation(
+                application.state.engine, DecisionSnapshotStore(data_dir / "decision-snapshots"),
+            )
             yield
 
-    app = FastAPI(title="Magical Engine · L2.4.3", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L3.1", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -158,8 +171,15 @@ def create_app(
     async def local_error(_request: Request, error: LocalError):
         return JSONResponse({"detail": str(error)}, error.status)
 
+    @app.exception_handler(DecisionRequestError)
+    async def decision_error(_request: Request, error: DecisionRequestError):
+        return JSONResponse({"detail": str(error), "code": error.code, "adapter_calls": 0}, error.status)
+
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, error: RequestValidationError):
+        if request.url.path.endswith("/decisions"):
+            return JSONResponse({"detail": "Câu hỏi hoặc dữ liệu Decision không hợp lệ.",
+                                 "code": "invalid_request", "adapter_calls": 0}, 422)
         # Keep offending values and Pydantic input out of the response and logs.
         fields = set()
         for item in error.errors():
@@ -250,6 +270,29 @@ def create_app(
         if view != "authoritative":
             raise LocalError("Preview context riêng chỉ khả dụng trong chế độ debug.", 403)
         return get_engine(request).preview_character_context(str(session_id), str(round_id), speaker_id)
+
+    @app.get("/api/sessions/{session_id}/rounds/{round_id}/decision-context")
+    async def preview_decision_context(session_id: UUID, round_id: UUID, npc_id: str, decisions: DebugDecisions):
+        projection, _ = decisions.context(str(session_id), str(round_id), npc_id)
+        return projection
+
+    @app.post("/api/sessions/{session_id}/rounds/{round_id}/decisions")
+    async def evaluate_decision(
+        request: Request, session_id: UUID, round_id: UUID, input: DecisionInput, decisions: DebugDecisions,
+    ):
+        try:
+            json.loads(await request.body(), object_pairs_hook=unique_json_keys)
+        except ValueError:
+            raise DecisionRequestError("Câu hỏi hoặc dữ liệu Decision không hợp lệ.") from None
+        return await decisions.evaluate(str(session_id), str(round_id), input)
+
+    @app.get("/api/sessions/{session_id}/rounds/{round_id}/decisions")
+    async def list_decisions(session_id: UUID, round_id: UUID, npc_id: str, decisions: DebugDecisions):
+        return decisions.list(str(session_id), str(round_id), npc_id)
+
+    @app.get("/api/sessions/{session_id}/decisions/{decision_id}")
+    async def read_decision(session_id: UUID, decision_id: UUID, decisions: DebugDecisions):
+        return decisions.read(str(session_id), decision_id)
 
     @app.put("/api/sessions/{session_id}/generation-mode")
     async def edit_generation_mode(

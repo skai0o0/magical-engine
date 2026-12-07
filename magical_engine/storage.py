@@ -576,24 +576,27 @@ class SessionStore:
             """, ((event["id"], session_id, observer) for observer in event["observer_ids"] if observer != speaker))
 
 
+def write_new_snapshot(path: Path, snapshot: dict) -> None:
+    temporary = NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temporary:
+            temporary.write((json.dumps(
+                snapshot, ensure_ascii=False, indent=2, allow_nan=False
+            ) + "\n").encode("utf-8"))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.link(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
 class BaselineStore:
     def __init__(self, directory: Path):
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
 
     def create(self, snapshot: dict) -> None:
-        path = self.path(UUID(snapshot["id"]))
-        temporary = NamedTemporaryFile(dir=self.directory, delete=False)
-        try:
-            with temporary:
-                temporary.write((json.dumps(
-                    snapshot, ensure_ascii=False, indent=2, allow_nan=False
-                ) + "\n").encode("utf-8"))
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.link(temporary.name, path)
-        finally:
-            Path(temporary.name).unlink(missing_ok=True)
+        write_new_snapshot(self.path(UUID(snapshot["id"])), snapshot)
 
     def path(self, baseline_id: UUID) -> Path:
         return self.directory / f"{baseline_id}.json"
@@ -606,3 +609,30 @@ class BaselineStore:
                 "id", "approved_at", "comment", "npc_id", "session_id"
             )})
         return sorted(entries, key=lambda entry: entry["approved_at"], reverse=True)
+
+
+class DecisionSnapshotStore:
+    def __init__(self, directory: Path):
+        self.directory = directory
+
+    def create(self, snapshot: dict) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        write_new_snapshot(self.directory / f"{UUID(snapshot['id'])}.json", snapshot)
+
+    def read(self, decision_id: UUID) -> dict | None:
+        try:
+            return json.loads((self.directory / f"{decision_id}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def list_scope(self, session_id: str, round_id: str, npc_id: str) -> list[dict]:
+        matches = []
+        for path in self.directory.glob("*.json"):
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            trace = snapshot["trace"]
+            if (trace["session_id"], trace["round_id"], trace["npc_id"]) == (session_id, round_id, npc_id):
+                matches.append({
+                    "id": snapshot["id"], "created_at": snapshot["created_at"],
+                    "kind": snapshot["question"]["kind"], "failed": snapshot["error"] is not None,
+                })
+        return sorted(matches, key=lambda item: (item["created_at"], item["id"]), reverse=True)

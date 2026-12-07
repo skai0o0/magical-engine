@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.1 — Decision Foundation · Chờ Technical Advisor review thiết kế** |
+| Level hiện tại | **L3.1 — Decision Foundation · Đã kiểm thử offline, chờ Muse kiểm tra WebUI** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -19,9 +19,9 @@
 | L2.4.3 | Technical Advisor chấp nhận implementation tại `e8092fc9f2c2787ec8219e89e60208a4d7426bb5`. Muse AI kiểm thử WebUI độc lập, đạt 4/4 nhóm Test A–D sau khi runtime được đồng bộ. Đã lưu baseline nghiên cứu cục bộ cho Round 4. Xem [đặc tả](specs/L2.4.3-perception-aware-generation.md) và [nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md) |
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
-| L3.1 | Thiết kế Decision Contract, Context Isolation, Decision Snapshot và kiểm chứng offline. [Đặc tả](specs/L3.1-decision-foundation.md) · [Tiêu chí nghiệm thu](acceptance/L3.1-decision-foundation.md) |
+| L3.1 | Advisor duyệt thiết kế tại `3237624`, Nem phê duyệt triển khai. Đã có Decision Contract, adapter offline, Decision Snapshot và Inspector trong debug. 158 ca Pytest, frontend build và Chromium offline đạt. [Đặc tả](specs/L3.1-decision-foundation.md) · [Kết quả kiểm thử](acceptance/L3.1-decision-foundation.md) |
 
-Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. L3.1 dừng tại điểm review thiết kế.
+Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên. L3.1 dừng tại bàn giao QA offline.
 
 ## Roadmap đề xuất L3 — Decision & Character Agency
 

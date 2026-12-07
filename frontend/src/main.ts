@@ -140,9 +140,9 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Ứng dụng gặp lỗi.";
 }
 
-async function request(path: string, method = "GET", body?: object) {
+async function request(path: string, method = "GET", body?: object, signal?: AbortSignal) {
   const response = await fetch(path, {
-    method,
+    method, signal,
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
@@ -152,8 +152,8 @@ async function request(path: string, method = "GET", body?: object) {
   return response;
 }
 
-async function api<T>(path: string, method = "GET", body?: object): Promise<T> {
-  return (await request(path, method, body)).json() as Promise<T>;
+async function api<T>(path: string, method = "GET", body?: object, signal?: AbortSignal): Promise<T> {
+  return (await request(path, method, body, signal)).json() as Promise<T>;
 }
 
 const worldSelect = get<HTMLSelectElement>("world");
@@ -196,6 +196,29 @@ const contextPreviewForm = get<HTMLFormElement>("context-preview-form");
 const contextPreviewNpc = get<HTMLSelectElement>("context-preview-npc");
 const contextPreviewRound = get<HTMLSelectElement>("context-preview-round");
 const contextPreviewResult = get("context-preview-result");
+const decisionPanel = get<HTMLDetailsElement>("decision-panel");
+const decisionForm = get<HTMLFormElement>("decision-form");
+const decisionNpc = get<HTMLSelectElement>("decision-npc");
+const decisionRound = get<HTMLSelectElement>("decision-round");
+const decisionKind = get<HTMLSelectElement>("decision-kind");
+const decisionSaved = get<HTMLSelectElement>("decision-saved");
+const decisionResult = get("decision-result");
+const decisionStatus = get("decision-status");
+
+interface DecisionListItem {
+  id: string; created_at: string; kind: string; failed: boolean;
+}
+
+interface DecisionSnapshot {
+  id: string;
+  question: { kind: string };
+  projection: object;
+  result: object | null;
+  error: { code: string; stage: string } | null;
+  value_source: string | null;
+  latency_ms: number;
+  usage: Record<string, number> | null;
+}
 
 let worlds: World[] = [];
 let sessions: SessionEntry[] = [];
@@ -204,6 +227,8 @@ let session: Session | null = null;
 let authoritativeHistory = false;
 let busy = false;
 let approvalTurn: Turn | null = null;
+let decisionRequest: AbortController | null = null;
+let decisionQuestionId = "";
 
 function worldFor(id: string) { return worlds.find(world => world.id === id); }
 function npcFor(world: string, npc: string) { return worldFor(world)?.npcs.find(item => item.id === npc); }
@@ -245,6 +270,137 @@ function syncContextPreview(group: GroupSession | null) {
   get("context-preview-empty").hidden = !!contextPreviewRound.value;
 }
 
+function syncDecisionControls(group: GroupSession | null) {
+  decisionPanel.hidden = !group || !authoritativeHistory;
+  if (!group || !authoritativeHistory) return;
+  const members: [string, string][] = group.participants.filter(member => member.character_id !== "player")
+    .map(member => [member.character_id, member.name]);
+  const rounds: [string, string][] = group.rounds.map(round => [round.id, `Round ${round.position + 1}`]);
+  previewOptions(decisionNpc, members);
+  previewOptions(decisionRound, rounds, openGroupRound()?.id ?? group.rounds.at(-1)?.id);
+  const scoped = !!decisionNpc.value && !!decisionRound.value;
+  const locked = busy || !!decisionRequest;
+  decisionNpc.disabled = busy || !members.length;
+  decisionRound.disabled = busy || !rounds.length;
+  get("decision-empty").hidden = !!rounds.length;
+  for (const id of ["decision-preview", "decision-evaluate", "decision-list", "decision-read"]) {
+    get<HTMLButtonElement>(id).disabled = !scoped || locked || (id === "decision-read" && !decisionSaved.value);
+  }
+  decisionSaved.disabled = locked || !decisionSaved.options.length;
+  const noul = decisionKind.value === "noul";
+  get("decision-anchors").hidden = !noul;
+  get("decision-options-field").hidden = noul;
+  get("decision-options-help").hidden = noul;
+  get("decision-options-label").textContent = decisionKind.value === "score" ? "Mức ordinal" : "Lựa chọn Decision";
+  get<HTMLInputElement>("decision-zero").disabled = !noul;
+  get<HTMLInputElement>("decision-one").disabled = !noul;
+  get<HTMLTextAreaElement>("decision-options").required = !noul;
+}
+
+function resetDecisionResult() {
+  decisionRequest?.abort();
+  decisionRequest = null;
+  decisionSaved.replaceChildren();
+  decisionResult.replaceChildren();
+  showStatus(decisionStatus, "");
+}
+
+function clearDecisionInspector() {
+  resetDecisionResult();
+  decisionForm.reset();
+  decisionQuestionId = "";
+  decisionNpc.replaceChildren();
+  decisionRound.replaceChildren();
+  decisionPanel.open = false;
+  decisionPanel.hidden = true;
+}
+
+async function inspectDecision(action: "preview" | "evaluate" | "list" | "read") {
+  if (busy || decisionRequest || !authoritativeHistory || session?.mode !== "group"
+      || !decisionNpc.value || !decisionRound.value) return;
+  const group = session;
+  const npc = decisionNpc.value;
+  const round = decisionRound.value;
+  const scope = `/api/sessions/${group.id}`;
+  const roundPath = `${scope}/rounds/${round}`;
+  const query = new URLSearchParams({ npc_id: npc, view: "authoritative" });
+  const controller = new AbortController();
+  decisionRequest = controller;
+  const current = () => decisionRequest === controller && authoritativeHistory && session?.id === group.id;
+  decisionResult.replaceChildren();
+  showStatus(decisionStatus, "Đang đọc dữ liệu Decision…");
+  syncDecisionControls(group);
+  try {
+    if (action === "preview") {
+      const projection = await api<object>(`${roundPath}/decision-context?${query}`, "GET", undefined, controller.signal);
+      if (current()) {
+        decisionResult.append(decisionJson("Decision Context", projection, true));
+        showStatus(decisionStatus, "");
+      }
+    } else if (action === "list") {
+      const items = await api<DecisionListItem[]>(`${roundPath}/decisions?${query}`, "GET", undefined, controller.signal);
+      if (current()) {
+        decisionSaved.replaceChildren(...items.map(item => new Option(
+          `${dateFormatter.format(new Date(item.created_at))} · ${item.kind} · ${item.failed ? "Lỗi" : "Đạt"} · ${item.id.slice(0, 8)}`, item.id,
+        )));
+        showStatus(decisionStatus, items.length ? `${items.length} snapshot đã lưu.` : "Chưa có snapshot cho NPC và Round này.");
+      }
+    } else {
+      const snapshot = action === "read"
+        ? await api<DecisionSnapshot>(`${scope}/decisions/${decisionSaved.value}?view=authoritative`, "GET", undefined, controller.signal)
+        : await api<DecisionSnapshot>(`${roundPath}/decisions?view=authoritative`, "POST", decisionInput(npc), controller.signal);
+      if (current()) {
+        decisionResult.append(
+          decisionJson("Decision Context", snapshot.projection, false),
+          decisionJson("Kết quả Decision", snapshot.result ?? snapshot.error, true),
+          decisionJson("Snapshot JSON đã lưu", snapshot, false),
+        );
+        const source = snapshot.value_source === "ordinal" ? "thang thứ tự (ordinal)" : "điểm do fixture gán";
+        const metadata = `Fixture offline · ${snapshot.latency_ms} ms · ${snapshot.usage ? "Có usage" : "Chưa có usage"}`;
+        showStatus(decisionStatus, snapshot.error
+          ? `${metadata} · Lỗi ${snapshot.error.code}` : `${metadata} · ${source}`, !!snapshot.error);
+        if (action === "evaluate") {
+          decisionSaved.prepend(new Option(`Vừa lưu · ${snapshot.question.kind} · ${snapshot.id.slice(0, 8)}`, snapshot.id));
+          decisionSaved.value = snapshot.id;
+        }
+      }
+    }
+  } catch (error) {
+    if (current()) showStatus(decisionStatus, errorMessage(error), true);
+  } finally {
+    if (current()) {
+      decisionRequest = null;
+      syncDecisionControls(session?.mode === "group" ? session : null);
+    }
+  }
+}
+
+function decisionInput(npc_id: string) {
+  const kind = decisionKind.value;
+  decisionQuestionId ||= crypto.randomUUID();
+  const question = { question_id: decisionQuestionId, kind, text: get<HTMLTextAreaElement>("decision-question").value };
+  const fixture = get<HTMLSelectElement>("decision-fixture").value;
+  if (kind === "noul") {
+    return { npc_id, fixture, question: { ...question, zero_label: get<HTMLInputElement>("decision-zero").value,
+      one_label: get<HTMLInputElement>("decision-one").value } };
+  }
+  const options = get<HTMLTextAreaElement>("decision-options").value.split("\n").filter(line => line.trim()).map(line => {
+    const delimiter = line.indexOf(":");
+    if (delimiter < 1) throw new Error("Nhập mỗi mục theo dạng ID: mô tả.");
+    return { id: line.slice(0, delimiter).trim(), label: line.slice(delimiter + 1).trim() };
+  });
+  return { npc_id, fixture, question: { ...question, [kind === "choice" ? "choices" : "levels"]: options } };
+}
+
+function decisionJson(label: string, value: unknown, open: boolean) {
+  const detail = element("details", "", "context-layer");
+  detail.open = open;
+  const content = element("pre", JSON.stringify(value, null, 2));
+  content.tabIndex = 0;
+  detail.append(element("summary", label), content);
+  return detail;
+}
+
 function syncControls() {
   for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
     "#context-form button, #context-form textarea, #group-cards textarea, #group-cards button",
@@ -264,6 +420,7 @@ function syncControls() {
   const solo = session?.mode === "group" ? null : session;
   const group = session?.mode === "group" ? session : null;
   syncContextPreview(group);
+  syncDecisionControls(group);
   const sequential = group?.generation_mode === "sequential";
   const isolated = group?.context_mode === "isolated";
   const open = sequential ? openGroupRound() : undefined;
@@ -720,6 +877,7 @@ function renderContextPreview(result: CharacterContextPreview) {
 }
 
 function displaySession(next: Session | null, authoritative = false) {
+  clearDecisionInspector();
   session = next;
   authoritativeHistory = next?.mode === "group" && authoritative;
   contextPreviewResult.replaceChildren();
@@ -766,7 +924,10 @@ async function withBusy(action: () => Promise<void>) {
 }
 
 async function openSession(id: string) {
-  await withBusy(async () => displaySession(await api<Session>(`/api/sessions/${id}`)));
+  await withBusy(async () => {
+    clearDecisionInspector();
+    displaySession(await api<Session>(`/api/sessions/${id}`));
+  });
 }
 
 function editedField(field: HTMLTextAreaElement, original: string) {
@@ -980,12 +1141,14 @@ async function renderBaselines() {
 worldSelect.onchange = renderNpcs;
 get<HTMLInputElement>("authoritative-history").onchange = event => {
   const authoritative = (event.currentTarget as HTMLInputElement).checked;
+  if (!authoritative) clearDecisionInspector();
   void withBusy(async () => {
     if (session?.mode !== "group") return;
     if (!authoritative) {
       authoritativeHistory = false;
       session = { ...session, rounds: [] };
       syncContextPreview(session);
+      syncDecisionControls(null);
       clearInspector();
       renderHistory();
     }
@@ -1011,6 +1174,27 @@ contextPreviewForm.onsubmit = event => {
     renderContextPreview(result);
   });
 };
+decisionForm.oninput = event => {
+  if (event.target !== decisionNpc && event.target !== decisionRound && event.target !== get("decision-fixture")) {
+    decisionQuestionId = "";
+  }
+};
+decisionNpc.onchange = decisionRound.onchange = () => {
+  resetDecisionResult();
+  syncControls();
+};
+decisionKind.onchange = () => {
+  decisionQuestionId = "";
+  resetDecisionResult();
+  syncControls();
+};
+decisionForm.onsubmit = event => {
+  event.preventDefault();
+  void inspectDecision("evaluate");
+};
+get<HTMLButtonElement>("decision-preview").onclick = () => void inspectDecision("preview");
+get<HTMLButtonElement>("decision-list").onclick = () => void inspectDecision("list");
+get<HTMLButtonElement>("decision-read").onclick = () => void inspectDecision("read");
 npcSelect.onchange = renderNpcSummary;
 sessionMode.onchange = renderSessionMode;
 closeSession.onclick = () => displaySession(null);
@@ -1044,6 +1228,7 @@ closeRound.onclick = () => {
 sessionForm.onsubmit = event => {
   event.preventDefault();
   void withBusy(async () => {
+    clearDecisionInspector();
     const world_id = worldSelect.value;
     const npc_ids = Array.from(groupNpcOptions.querySelectorAll<HTMLInputElement>("input:checked"), input => input.value);
     const group = sessionMode.value === "group";
