@@ -86,3 +86,13 @@ Ngay cả khi Player quan sát NPC Event, snapshot cách ly vẫn chỉ đọc �
 Số lần gọi API áp dụng cho toàn Round. Tổng token và latency trong Player View chỉ cộng các Generation mà Player quan sát được. Debug View cộng toàn bộ Generation đã lưu. Engine dùng Observer đã chọn để ghi NPC Event. Payload hiện chưa cho model biết tập Observer dự kiến của Event đầu ra.
 
 Hai lần QA trước đó thất bại khi runtime đang phục vụ phiên bản lệch với source được review. Sau khi Nem khởi động lại đúng phiên bản, Muse chạy lại cả bốn nhóm kiểm thử và đều đạt. Quy trình bàn giao yêu cầu build frontend, khởi động lại backend, kiểm tra runtime đang phục vụ rồi chạy smoke test trước khi chuyển QA. [Quy trình bàn giao](AGENTS.md) · [Nghiệm thu kỹ thuật](acceptance/L2.4.3-perception-aware-generation.md)
+
+## D-012 · Baseline nghiên cứu từ so sánh L2.5
+
+**Trạng thái:** Đề xuất Technical Advisor, chờ Nem nghiệm thu Level 2 và quyết định Golden Baseline.
+
+Trong bài thử của Muse AI, Sequential có chất lượng tương tác tốt hơn Batch. Full-context Sequential và Isolated Sequential có chất lượng tương đương trong phạm vi quan sát. Isolated Sequential được đề xuất làm **Primary Baseline** cho L3. Full-context Sequential giữ vai trò **Reference Baseline**. Batch giữ vai trò **Experimental Baseline**, gồm lượt Round 2 lỗi JSON do Muse báo. Với mẫu nhỏ, các quan sát này chỉ áp dụng cho bài thử.
+
+Context Isolation giảm byte Card trong bài thử, nhưng prompt tokens của cả Session tăng từ 10.091 lên 11.468. Lịch sử khác nhau giữa hai lần sinh và projection cách ly thêm metadata, gồm UUID. So sánh này không bảo đảm Context Isolation giảm prompt tokens. Giữ nguyên implementation trong L2.5 và ghi các chủ đề theo dõi vào backlog.
+
+Ba baseline nghiên cứu cục bộ lưu Authoritative Event History và 13 snapshot thành công. Số liệu của lượt Batch lỗi còn thiếu raw output, usage, latency và finish reason. Golden Baseline L2 chỉ được xác lập sau quyết định của Nem. [Bảng đối chiếu và phương pháp đo](acceptance/L2.5-comparison-golden-baseline.md)
