@@ -114,3 +114,11 @@ Decision tái sử dụng projection khả kiến của một NPC từ L2. Adapt
 Technical Advisor chấp nhận implementation tại `f305ed056a6e2b653c4647990d02d18deaee0c0c` sau source review và đánh giá QA của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Group System Prompt thuộc dữ liệu của `sources.system_prompt`. Character Context Protocol thuộc luồng Roleplay. `trace` nằm riêng trong Decision Snapshot. Báo cáo QA gốc của Muse được giữ nguyên.
 
 Debug trở về Player View sau reload theo chủ ý. Snapshot cục bộ vẫn đọc được khi người vận hành bật lại Debug. Các quan sát JSON trùng, snapshot dropdown và combobox automation vào backlog. L3.2 cần kiểm chứng ảnh hưởng của Roleplay System Prompt lên kết quả định lượng với model thật, giữ chỉ dẫn Decision tách khỏi dữ liệu nhập vai. [Nghiệm thu L3.1](acceptance/L3.1-decision-foundation.md)
+
+## D-016 · Nghiệm thu L3.2 và chọn Decision Baseline nghiên cứu
+
+Technical Advisor nghiệm thu benchmark tại `aeddf2a6f3dc32678ef716d5f7baad09af5fb91d`. Nem phê duyệt lưu Generative Assessment P+ làm Decision Baseline đầu tiên và giữ toàn bộ P− làm Reference Research Baseline. Hai hồ sơ tham chiếu cùng 32 lượt Stage 3, dùng Qwen đã xác minh, lưu cục bộ tại `.local/research-baselines/l3.2-decision/`.
+
+P+ tăng chênh lệch N02 − N01 từ +0,20 lên +0,70 và là biến thể duy nhất có N02 nghiêng về 1 trong fixture này. Mức tăng `ask` ở C03 so với C01 là +0,15 với P+ và +0,05 với P−. P+ đạt `edit < wait` trong C01, còn `ask` vẫn đứng đầu. Cả hai biến thể ghi nhận Score tăng một bậc khi Event khả kiến được thêm vào. P+ có TVD cao hơn khi đảo thứ tự Choice, dùng nhiều token hơn và có latency HTTP trung bình cao hơn khoảng 21,3% trong benchmark. Kết quả đủ để chọn một mốc nghiên cứu ban đầu cho bộ fixture này.
+
+Thiết kế tích hợp sẽ dùng Decision inference profile độc lập với Roleplay inference profile và cấu hình model/provider từ bên ngoài. Tái sử dụng Decision Contract, projection khả kiến, validator và snapshot L3.1. Noul và Choice giữ `model_assigned_score`, Score giữ ngữ nghĩa ordinal. Calibration cần nghiên cứu riêng. Giữ Context Isolation và pipeline L2. Live adapter cần review thiết kế riêng trước implementation. [Hồ sơ nghiệm thu và checksum](acceptance/L3.2-decision-model-research.md#nghiệm-thu-kỹ-thuật-và-baseline-nghiên-cứu)

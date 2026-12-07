@@ -2,7 +2,7 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Level hiện tại | **L3.2 — Stage 3 benchmark hoàn thành · Chờ Technical Advisor review** |
+| Level hiện tại | **L3.2 — Đã nghiệm thu nghiên cứu · Chờ review thiết kế live adapter** |
 | L0 | Đã khởi tạo repo và tài liệu tại commit `7b6b256` |
 | Đặc tả L1 | Đã nhận và ghi thành [đặc tả L1](specs/L1-roleplay-foundation.md) |
 | Thiết kế L1 | Nem đã duyệt thiết kế, tiêu chí nghiệm thu và tech stack |
@@ -20,7 +20,7 @@
 | L2.5 | Muse AI chạy so sánh live theo thiết kế tại `2aecc00`. Tổng 14 lượt gọi gồm 13 snapshot thành công và 1 Batch Round 2 lỗi JSON theo Muse. Nem đã nghiệm thu kết quả và chọn Session C làm Primary Golden Baseline. [Kết quả so sánh và nghiệm thu](acceptance/L2.5-comparison-golden-baseline.md) |
 | Đóng băng Level 2 | Tag `l2-baseline` trỏ tới commit nghiệm thu. Session C · Isolated Sequential là Primary Golden Baseline. Session B · Full-context Sequential là Reference Baseline. Session A · Batch là Experimental Baseline |
 | L3.1 | Advisor hoàn tất source review tại `f305ed0` và đánh giá QA độc lập của Muse. Test A đạt sau đối chiếu đặc tả, Test B–F đạt. Đã xác minh 7 Decision Snapshot cục bộ. [Đặc tả](specs/L3.1-decision-foundation.md) · [Nghiệm thu kỹ thuật](acceptance/L3.1-decision-foundation.md) |
-| L3.2 | Advisor chấp nhận Stage 1 tại `36c0abc` và Stage 2 tại `ec68af6`. Stage 3 dùng 32/32 request Qwen P+/P−, 32/32 contract đạt và 190 test offline đạt. P+ đạt thêm kỳ vọng ở N02 và C01, đồng thời có TVD C02/C01 và chi phí token cao hơn. Chờ review trước quyết định tích hợp. [Đặc tả](specs/L3.2-decision-model-research.md) · [Kết quả benchmark](acceptance/L3.2-decision-model-research.md#stage-3--generative-decision-benchmark) |
+| L3.2 | Technical Advisor nghiệm thu Stage 3 tại `aeddf2a`. Nem duyệt Generative Assessment P+ làm Decision Baseline nghiên cứu và P− làm Reference Research Baseline. Đã đối chiếu 32/32 contract, 32/32 input đúng ngân sách, 16/16 cặp lặp khớp và 190 test offline đạt. [Đặc tả](specs/L3.2-decision-model-research.md) · [Hồ sơ nghiệm thu](acceptance/L3.2-decision-model-research.md#nghiệm-thu-kỹ-thuật-và-baseline-nghiên-cứu) |
 
 Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-isolated-sequential.json`. Golden Baseline L1 và các baseline nghiên cứu L2.3, L2.4.3, L2.5 giữ nguyên.
 
@@ -41,3 +41,9 @@ Golden Baseline L2 lưu cục bộ tại `.local/golden-baselines/l2-primary-iso
 - **Failed Generation Diagnostics:** Xem xét cách ghi dữ liệu chẩn đoán cho lượt thất bại để đối chiếu nguyên nhân và usage mà vẫn bảo vệ context riêng tư.
 - **Context Serialization Overhead:** Đo thêm ảnh hưởng của độ dài hội thoại, metadata và UUID trên cùng dữ liệu nguồn trước khi quyết định tối ưu.
 - **Output Observer Awareness:** Đánh giá việc cung cấp cho NPC tập Observer dự kiến của Event đầu ra.
+- **Logit-based Assessment.** Kiểm tra post-sampling probabilities với candidate grammar và sampler được kiểm soát.
+- **Dedicated Decision Scoring Endpoint.** Lấy logits trước sampling theo danh sách token ID trên worker nghiên cứu.
+- **Position bias và label bias.** Đo ảnh hưởng của thứ tự và phép gán nhãn cho cùng lựa chọn.
+- **Calibration và benchmark mở rộng.** Dùng dữ liệu đa dạng hơn và tập giữ lại có nhãn tham chiếu.
+- **Decision latency.** Đo với context dài và nhiều NPC trước khi đặt giới hạn vận hành.
+- **Dedicated Decision Model.** Giữ phương án nghiên cứu model định lượng chuyên dụng.
