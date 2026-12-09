@@ -265,6 +265,8 @@ class Roleplay:
     async def run_sequential_turn(
         self, session_id: str, round_id: str, speaker_id: str, observer_ids: list[str] | None = None,
         *, authoritative: bool = False, validate_state: Callable[[dict | None], None] | None = None,
+        pinned_config: ProviderConfig | None = None, reserve_dispatch: Callable[[dict | None], None] | None = None,
+        require_model_match: bool = False,
     ) -> AsyncIterator[dict]:
         with self.lock_session(session_id):
             session = self.get_session(session_id)
@@ -279,6 +281,8 @@ class Roleplay:
             async with aclosing(self._infer_group(
                 session, user_input, round_=round_, speaker_id=speaker_id,
                 observer_ids=observers, authoritative=authoritative, validate_state=validate_state,
+                pinned_config=pinned_config, reserve_dispatch=reserve_dispatch,
+                require_model_match=require_model_match,
             )) as events:
                 async for event in events:
                     yield event
@@ -397,6 +401,8 @@ class Roleplay:
         self, session: dict, user_input: str | None, *, round_: dict | None = None, speaker_id: str = "",
         observer_ids: list[str] | None = None, authoritative: bool = False,
         validate_state: Callable[[dict | None], None] | None = None,
+        pinned_config: ProviderConfig | None = None, reserve_dispatch: Callable[[dict | None], None] | None = None,
+        require_model_match: bool = False,
     ) -> AsyncIterator[dict]:
         stage = "preflight"
         api_calls = 0
@@ -409,7 +415,7 @@ class Roleplay:
             if not isolated and (not user_input or not user_input.strip()):
                 raise LocalError("Hãy nhập lời nói hoặc hành động của nhân vật.")
             try:
-                config = self.config.load()
+                config = pinned_config if pinned_config is not None else self.config.load()
             except (OSError, ValueError):
                 raise LocalError("Cấu hình inference cục bộ không hợp lệ.") from None
             if config is None:
@@ -446,7 +452,7 @@ class Roleplay:
 
             if round_ is not None:
                 dispatch_count = self.sessions.record_round_dispatch(
-                    session["id"], round_["id"], validate_state=validate_state,
+                    session["id"], round_["id"], validate_state=reserve_dispatch or validate_state,
                 )
             stage = "provider"
             api_calls = 1
@@ -468,6 +474,8 @@ class Roleplay:
                 raise InferenceError("Provider chưa xác nhận kết thúc batch bằng finish_reason=stop.")
 
             stage = "validation"
+            if require_model_match and metadata.get("model") != config.model:
+                raise InferenceError("Roleplay provider trả model khác route đã duyệt.")
             raw_output = "".join(chunks)
             self.check_secrets(raw_output)
             if round_ is None:

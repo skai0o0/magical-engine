@@ -790,16 +790,20 @@ function decisionJson(label: string, value: unknown, open: boolean) {
   return detail;
 }
 
+type SchedulerMode = "mock" | "live_authorized";
+
 interface SchedulerOutcome {
   id?: string;
   status: "PAUSED" | "NO_ELIGIBLE_NPC" | "VOLUNTARY_SILENCE" | "SPEAKER_SELECTED";
   speaker_id?: string | null;
   reason?: string | null;
+  execution_mode?: SchedulerMode;
 }
 interface SchedulerPreview {
   preview_id: string | null;
   status: SchedulerOutcome["status"];
   reasons: string[];
+  execution_mode?: SchedulerMode;
   budget?: { max_dispatches: number; total_questions: number; total_body_bytes: number };
 }
 
@@ -812,8 +816,12 @@ const schedulerPreviewButton = get<HTMLButtonElement>("scheduler-preview");
 const schedulerConfirmButton = get<HTMLButtonElement>("scheduler-confirm");
 const schedulerReadButton = get<HTMLButtonElement>("scheduler-read");
 const schedulerCopyButton = get<HTMLButtonElement>("scheduler-copy");
-let schedulerPreview: { scope: string; id: string; confirmation: string } | null = null;
+let schedulerPreview: { scope: string; id: string; confirmation: string; mode: SchedulerMode } | null = null;
 let schedulerEvidence: SchedulerOutcome | null = null;
+
+function schedulerModeLabel(mode: SchedulerMode) {
+  return mode === "live_authorized" ? "Live được cấp phép" : "Mock";
+}
 
 function schedulerScope() {
   return authoritativeHistory && session?.mode === "group" && schedulerRound.value && schedulerEvent.value
@@ -850,16 +858,22 @@ function syncSchedulerControls(group: GroupSession | null) {
   schedulerEvent.disabled = busy || !events.length;
   schedulerPreviewButton.disabled = busy || !scope || round?.state !== "open" || group.context_mode !== "isolated";
   schedulerConfirmButton.disabled = schedulerPreviewButton.disabled || schedulerPreview?.scope !== scope;
+  const mode = schedulerPreview?.scope === scope ? schedulerPreview.mode : null;
+  schedulerConfirmButton.textContent = mode === "live_authorized" ? "Xác nhận gọi provider live"
+    : mode === "mock" ? "Xác nhận chạy mock" : "Xác nhận đánh giá";
   schedulerReadButton.disabled = busy || !scope;
   schedulerCopyButton.disabled = busy || !scope || !schedulerEvidence?.id;
 }
 
 function showSchedulerOutcome(outcome: SchedulerOutcome) {
   schedulerEvidence = outcome;
-  const description = [outcome.status, outcome.speaker_id, outcome.reason].filter(Boolean).join(" · ");
+  const mode = outcome.execution_mode ?? (outcome.id ? "mock" : null);
+  const description = [mode && schedulerModeLabel(mode), outcome.status, outcome.speaker_id, outcome.reason]
+    .filter(Boolean).join(" · ");
   showStatus(schedulerStatus, description, outcome.status === "PAUSED");
   schedulerResult.replaceChildren(decisionJson("Bằng chứng Scheduler", outcome, true));
-  schedulerPreviewButton.textContent = outcome.id && outcome.status === "PAUSED" ? "Xem trước thử lại" : "Xem trước đánh giá";
+  schedulerPreviewButton.textContent = mode === "mock" && outcome.status === "PAUSED"
+    ? "Xem trước thử lại" : "Xem trước đánh giá";
 }
 
 function schedulerAction(action: "read" | "preview" | "confirm") {
@@ -868,19 +882,27 @@ function schedulerAction(action: "read" | "preview" | "confirm") {
   void withBusy(async () => {
     try {
       if (action === "read") {
-        const saved = await api<{ available: boolean; outcome: SchedulerOutcome | null }>(historyPath(scope));
+        const saved = await api<{
+          available: boolean; outcome: SchedulerOutcome | null; execution_mode?: SchedulerMode; reason?: string;
+        }>(historyPath(scope));
         if (saved.outcome) showSchedulerOutcome(saved.outcome);
-        else showStatus(schedulerStatus, saved.available ? "Chưa có kết quả." : "Scheduler cần runtime mock.");
+        else if (saved.available && saved.execution_mode) {
+          showStatus(schedulerStatus, `${schedulerModeLabel(saved.execution_mode)} · Chưa có kết quả.`);
+        } else {
+          showStatus(schedulerStatus, saved.reason ?? "Scheduler cần runtime mock hoặc giấy phép live.");
+        }
       } else if (action === "preview") {
         schedulerPreview = null;
         const proof = await api<SchedulerPreview>(historyPath(scope + "/preview"), "POST");
-        if (proof.preview_id) {
-          schedulerPreview = { scope, id: proof.preview_id, confirmation: crypto.randomUUID() };
+        const mode = proof.execution_mode;
+        if (proof.preview_id && mode) {
+          schedulerPreview = { scope, id: proof.preview_id, confirmation: crypto.randomUUID(), mode };
         }
         const budget = proof.budget;
+        const label = mode ? schedulerModeLabel(mode) : null;
         showStatus(schedulerStatus, proof.preview_id && budget
-          ? `Mock · ${budget.max_dispatches} request · ${budget.total_questions} câu · ${budget.total_body_bytes} byte`
-          : [proof.status, ...proof.reasons].join(" · "), !proof.preview_id);
+          ? `${label} · ${budget.max_dispatches} request · ${budget.total_questions} câu · ${budget.total_body_bytes} byte`
+          : [label, proof.status, ...proof.reasons].filter(Boolean).join(" · "), !proof.preview_id);
         schedulerResult.replaceChildren(decisionJson("Kế hoạch đánh giá", proof, true));
       } else if (schedulerPreview?.scope === scope) {
         const outcome = await api<SchedulerOutcome>(historyPath(scope + "/confirm"), "POST", {

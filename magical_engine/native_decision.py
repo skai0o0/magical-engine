@@ -249,7 +249,7 @@ class NativeDecisions(DecisionDispatch):
 
     async def dispatch(
         self, preview: NativePreview, confirmation: DecisionConfirmation, *,
-        validate: Callable[[], None] | None = None,
+        validate: Callable[[NativeProfile], None] | None = None,
     ) -> dict:
         """Reserve and dispatch an explicitly confirmed preview while holding the journal worker lock."""
         proof = preview.proof
@@ -271,8 +271,6 @@ class NativeDecisions(DecisionDispatch):
                                            "data_collection": profile.data_collection},
                         "dispatch_state": "reserved", "adapter_calls": None, "answers": {}, "error": None,
                         "latency_ms": None, "provider_identity": None, "usage": None, "http_status": None}
-            if validate is not None:
-                validate()
             wire = json_bytes(request_body(profile, proof["projection"], proof["catalog"]))
             if (self._stale(snapshot) or digest(wire) != proof["request_hash"]
                     or wire != json_bytes(proof["request"]) or len(wire) != proof["budget"]["request_bytes"]
@@ -288,6 +286,8 @@ class NativeDecisions(DecisionDispatch):
             snapshot["reservation"] = {"dispatches": 1, "questions": proof["budget"]["question_count"],
                                        "body_bytes": proof["budget"]["request_bytes"]}
             reject_secrets(snapshot)
+            if validate is not None:
+                validate(profile)
             self.journal.reserve(db, confirmation, grant["id"], snapshot)
         self.previews.pop(str(confirmation.preview_id), None)
         started = perf_counter()

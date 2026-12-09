@@ -193,7 +193,7 @@ def create_app(
             application.state.live_decisions = LiveDecisions(data_dir, application.state.decisions, client)
             application.state.native_decisions = NativeDecisions(data_dir, application.state.decisions, client)
             application.state.scheduler = Scheduler(
-                application.state.native_decisions, mock_only=type(transport) is httpx.MockTransport,
+                application.state.native_decisions, mock_transport=type(transport) is httpx.MockTransport,
             )
             yield
 
