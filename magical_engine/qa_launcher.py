@@ -83,17 +83,21 @@ def make_app(revision: str):
     @asynccontextmanager
     async def lifespan(application):
         async with original_lifespan(application):
-            application.state.qa_seed = seed_session(application.state.engine)
-            seed = application.state.qa_seed
-            snapshot = await application.state.decisions.evaluate(
-                seed["session_id"], seed["round_id"], DecisionInput.model_validate({
-                    "npc_id": "khanh", "fixture": "complete", "question": {
-                        "kind": "noul", "question_id": "qa_seed_noul", "text": "Nên lên tiếng?",
-                        "zero_label": "Chờ", "one_label": "Nói",
-                    },
-                }),
-            )
-            seed["snapshot_v1"] = snapshot["id"]
+            mock.initializing = True
+            try:
+                application.state.qa_seed = seed_session(application.state.engine)
+                seed = application.state.qa_seed
+                snapshot = await application.state.decisions.evaluate(
+                    seed["session_id"], seed["round_id"], DecisionInput.model_validate({
+                        "npc_id": "khanh", "fixture": "complete", "question": {
+                            "kind": "noul", "question_id": "qa_seed_noul", "text": "Nên lên tiếng?",
+                            "zero_label": "Chờ", "one_label": "Nói",
+                        },
+                    }),
+                )
+                seed["snapshot_v1"] = snapshot["id"]
+            finally:
+                mock.initializing = False
             yield
 
     app.router.lifespan_context = lifespan
@@ -114,7 +118,9 @@ def make_app(revision: str):
         return {"mode": "MOCK", "declared_revision": revision, "frontend_index_sha256": asset_identity,
                 "fixture": mock.scenario, "scenarios": SCENARIOS, "seeded_session": app.state.qa_seed,
                 "transport_mode": "MockTransport only; no network fallback", "runtime_instance_id": instance_id,
-                "process_counters": {"mock_dispatches": mock.mock_dispatches,
+                "process_counters": {"initialization_mock_dispatches": mock.initialization_dispatches,
+                                     "interactive_mock_dispatches": mock.mock_dispatches,
+                                     "mock_dispatches": mock.mock_dispatches,
                                      "rejected_requests": mock.rejected_requests},
                 "historical_dispatch_totals": None, "data_isolation": "dedicated QA directory"}
 

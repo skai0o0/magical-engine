@@ -32,6 +32,17 @@ def test_mock_rejects_invalid_scenario_and_credential():
     assert mock.mock_dispatches == 0
 
 
+def test_initialization_dispatches_are_separate():
+    mock = QAMock()
+    with httpx.Client(transport=httpx.MockTransport(mock)) as client:
+        mock.initializing = True
+        client.post(ENDPOINT, headers={'authorization': f'Bearer {SYNTHETIC_KEY}'}, json={'questions': {}})
+        mock.initializing = False
+        client.post(ENDPOINT, headers={'authorization': f'Bearer {SYNTHETIC_KEY}'}, json={'questions': {}})
+    assert mock.initialization_dispatches == 1
+    assert mock.mock_dispatches == 1
+
+
 def test_synthetic_session_visibility(tmp_path):
     from test_l21 import local_client
     from magical_engine.qa_fixtures import QUESTIONS, seed_session

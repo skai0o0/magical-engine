@@ -20,7 +20,9 @@ class QAMock:
     def __init__(self):
         self.scenario = "success"
         self.mock_dispatches = 0
+        self.initialization_dispatches = 0
         self.rejected_requests = 0
+        self.initializing = False
 
     def select(self, scenario: str) -> None:
         if scenario not in SCENARIOS:
@@ -33,7 +35,10 @@ class QAMock:
                 or request.headers.get("authorization") != "Bearer " + SYNTHETIC_KEY):
             self.rejected_requests += 1
             raise httpx.RequestError("QA mock rejected unexpected request", request=request)
-        self.mock_dispatches += 1
+        if self.initializing:
+            self.initialization_dispatches += 1
+        else:
+            self.mock_dispatches += 1
         if self.scenario == "timeout":
             raise httpx.ReadTimeout("Synthetic QA timeout", request=request)
         answers = {
