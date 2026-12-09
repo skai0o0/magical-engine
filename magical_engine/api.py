@@ -4,6 +4,8 @@ import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -133,9 +135,32 @@ def turn_response(source: AsyncGenerator[dict, None], group_mode: str | None = N
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
+def validate_access_config(hosts: tuple[str, ...], origins: tuple[str, ...]) -> None:
+    hostname = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+    for host in hosts:
+        if not isinstance(host, str) or not hostname.fullmatch(host):
+            raise ValueError("Invalid configured host")
+    for origin in origins:
+        if not isinstance(origin, str):
+            raise ValueError("Invalid configured origin")
+        try:
+            parts = urlsplit(origin)
+            port = parts.port
+        except ValueError:
+            raise ValueError("Invalid configured origin") from None
+        if (parts.scheme not in ("http", "https") or not parts.hostname
+                or not hostname.fullmatch(parts.hostname) or parts.username is not None
+                or parts.password is not None or parts.path or parts.query or parts.fragment
+                or parts.hostname not in hosts
+                or origin != f"{parts.scheme}://{parts.hostname}" + (f":{port}" if port else "")):
+            raise ValueError("Invalid configured origin")
+
+
 def create_app(
     data_dir: Path = ROOT / ".local", transport: httpx.AsyncBaseTransport | None = None,
+    *, additional_hosts: tuple[str, ...] = (), permitted_origins: tuple[str, ...] = (),
 ) -> FastAPI:
+    validate_access_config(additional_hosts, permitted_origins)
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         world = json.loads((ROOT / "data" / "campus.json").read_text(encoding="utf-8"))
@@ -161,12 +186,14 @@ def create_app(
 
     app = FastAPI(title="Magical Engine · L3.3.1", lifespan=lifespan)
     app.include_router(decision_router)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *additional_hosts])
 
     @app.middleware("http")
     async def local_origin(request: Request, call_next):
         origin = request.headers.get("origin")
-        if origin and origin != f"http://{request.headers.get('host')}":
+        if (origin and not (re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?", request.headers.get("host", ""))
+                            and origin == f"http://{request.headers.get('host')}")
+                and origin not in permitted_origins):
             return JSONResponse({"detail": "Origin không thuộc giao diện local."}, 403)
         response = await call_next(request)
         if request.url.path.startswith("/api/"):
