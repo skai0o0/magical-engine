@@ -40,6 +40,11 @@ class DecisionJournal:
                     prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
                     pending_snapshot BLOB NOT NULL, finished INTEGER NOT NULL DEFAULT 0, drift INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS decision_receipt (
+                    attempt_id TEXT PRIMARY KEY REFERENCES decision_attempt(id),
+                    snapshot_sha256 TEXT NOT NULL,
+                    dispatch_state TEXT NOT NULL
+                );
             """)
 
     def connect(self) -> sqlite3.Connection:
@@ -151,8 +156,12 @@ class DecisionJournal:
         with closing(self.connect()) as db:
             return self.has_drift(db, runtime_fingerprint)
 
-    def finish(self, decision_id: str, drift: bool = False) -> None:
+    def finish(
+        self, decision_id: str, drift: bool = False, *, receipt: tuple[str, str] | None = None,
+    ) -> None:
         with self.transaction() as db:
+            if receipt is not None:
+                db.execute("INSERT INTO decision_receipt VALUES (?,?,?)", (decision_id, *receipt))
             db.execute("UPDATE decision_attempt SET finished=1, drift=max(drift,?) WHERE id=?", (drift, decision_id))
 
     def reconcile(self, snapshots: DecisionSnapshotStore) -> None:

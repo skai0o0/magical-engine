@@ -9,12 +9,13 @@ from .decision_journal import DecisionConfirmation, DecisionGrantInput
 from .decision_profile import DecisionProfileEdit
 from .live_decision import QUESTIONS, LiveDecisions, LiveQuestionInput
 from .native_decision import NativeDecisions, NativeGrantInput, NativeProfileEdit, NativeSelection
+from .scheduler import Scheduler
 
 
 router = APIRouter(prefix="/api")
 
 
-def get_live_debug(request: Request, view: Literal["player", "authoritative"] = "player") -> LiveDecisions:
+async def get_live_debug(request: Request, view: Literal["player", "authoritative"] = "player") -> LiveDecisions:
     if view != "authoritative":
         raise DecisionRequestError("Không tìm thấy dữ liệu Decision.", 404, "scope_missing")
     return request.app.state.live_decisions
@@ -23,7 +24,7 @@ def get_live_debug(request: Request, view: Literal["player", "authoritative"] = 
 LiveDebug = Annotated[LiveDecisions, Depends(get_live_debug)]
 
 
-def get_native_debug(request: Request, _live: LiveDebug) -> NativeDecisions:
+async def get_native_debug(request: Request, _live: LiveDebug) -> NativeDecisions:
     return request.app.state.native_decisions
 
 
@@ -105,3 +106,28 @@ async def native_confirmation(
 ):
     result = await service.confirm(str(session_id), str(round_id), confirmation)
     return JSONResponse(result, status_code=202 if result.get("status") == "pending" else 200)
+
+
+async def get_scheduler_debug(request: Request, _live: LiveDebug) -> Scheduler:
+    return request.app.state.scheduler
+
+
+SchedulerDebug = Annotated[Scheduler, Depends(get_scheduler_debug)]
+SCHEDULER_PATH = "/sessions/{session_id}/rounds/{round_id}/events/{event_id}/scheduler"
+
+
+@router.get(SCHEDULER_PATH)
+async def scheduler_inspect(session_id: UUID, round_id: UUID, event_id: UUID, service: SchedulerDebug):
+    return service.inspect((str(session_id), str(round_id), str(event_id)))
+
+
+@router.post(SCHEDULER_PATH + "/preview")
+async def scheduler_preview(session_id: UUID, round_id: UUID, event_id: UUID, service: SchedulerDebug):
+    return service.preview((str(session_id), str(round_id), str(event_id)))
+
+
+@router.post(SCHEDULER_PATH + "/confirm")
+async def scheduler_confirm(
+    session_id: UUID, round_id: UUID, event_id: UUID, confirmation: DecisionConfirmation, service: SchedulerDebug,
+):
+    return await service.confirm((str(session_id), str(round_id), str(event_id)), confirmation)

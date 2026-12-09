@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, contextmanager
 from datetime import UTC, datetime
 from time import perf_counter
@@ -108,11 +108,7 @@ class Roleplay:
             group = self.sessions.get_group(session_id)
             if group is None:
                 raise LocalError("Không tìm thấy phiên.", 404)
-            context = group["context"]
-            if context["scenario"] == self.group_setup["scenario"]:
-                context["scenario"] = self.group_scenario(group["participants"])
-            group["uses_solo_prompt"] = context["system_prompt"] == self.default_system_prompt
-            return group
+            return self.normalize_group(group)
         context = session["context"]
         if "scenario" not in context:
             # Split only the known, unedited default from older sessions.
@@ -123,6 +119,13 @@ class Roleplay:
             else:
                 context["scenario"] = ""
         return session
+
+    def normalize_group(self, group: dict) -> dict:
+        context = group["context"]
+        if context["scenario"] == self.group_setup["scenario"]:
+            context["scenario"] = self.group_scenario(group["participants"])
+        group["uses_solo_prompt"] = context["system_prompt"] == self.default_system_prompt
+        return group
 
     def save_context(self, session_id: str, changes: dict) -> dict:
         self.check_idle(session_id)
@@ -261,10 +264,12 @@ class Roleplay:
 
     async def run_sequential_turn(
         self, session_id: str, round_id: str, speaker_id: str, observer_ids: list[str] | None = None,
-        *, authoritative: bool = False,
+        *, authoritative: bool = False, validate_state: Callable[[dict | None], None] | None = None,
     ) -> AsyncIterator[dict]:
         with self.lock_session(session_id):
             session = self.get_session(session_id)
+            if validate_state is not None:
+                validate_state(session)
             round_ = self.sequential_round(session, round_id)
             if not any(member["character_id"] == speaker_id and speaker_id != "player"
                        for member in session["participants"]):
@@ -273,7 +278,7 @@ class Roleplay:
             user_input = None if session["context_mode"] == "isolated" else round_["events"][0]["content"]
             async with aclosing(self._infer_group(
                 session, user_input, round_=round_, speaker_id=speaker_id,
-                observer_ids=observers, authoritative=authoritative,
+                observer_ids=observers, authoritative=authoritative, validate_state=validate_state,
             )) as events:
                 async for event in events:
                     yield event
@@ -391,6 +396,7 @@ class Roleplay:
     async def _infer_group(
         self, session: dict, user_input: str | None, *, round_: dict | None = None, speaker_id: str = "",
         observer_ids: list[str] | None = None, authoritative: bool = False,
+        validate_state: Callable[[dict | None], None] | None = None,
     ) -> AsyncIterator[dict]:
         stage = "preflight"
         api_calls = 0
@@ -439,7 +445,9 @@ class Roleplay:
                 yield {"type": "request", "payload": payload, "context": context, "budget": budget}
 
             if round_ is not None:
-                dispatch_count = self.sessions.record_round_dispatch(session["id"], round_["id"])
+                dispatch_count = self.sessions.record_round_dispatch(
+                    session["id"], round_["id"], validate_state=validate_state,
+                )
             stage = "provider"
             api_calls = 1
             progress = {"type": "progress", "api_calls": api_calls}
@@ -500,7 +508,7 @@ class Roleplay:
             else:
                 event = self.sessions.append_sequential_generation(
                     session["id"], round_["id"], round_["events"][-1]["sequence"] + 1,
-                    snapshot, self.group_setup["scenario"],
+                    snapshot, self.group_setup["scenario"], validate_state=validate_state,
                 )
                 summary["speaker_id"] = speaker_id
                 item = {key: summary[key] for key in ("id", "speaker_id", "usage", "latency_ms")}
@@ -532,6 +540,8 @@ class Roleplay:
                 message = str(error)
             failure = {"type": "error", "stage": stage, "code": f"{mode}_{stage}_failed",
                        "message": message, "api_calls": api_calls}
+            if validate_state is not None and isinstance(error, LocalError) and hasattr(error, "code"):
+                failure["validation_code"] = error.code
             if round_ is not None:
                 failure["round_api_calls"] = dispatch_count
             yield failure

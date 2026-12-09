@@ -26,6 +26,7 @@ from .decision_routes import LiveDebug, NativeDebug, router as decision_router
 from .inference import OpenAICompatible, OpenRouter
 from .live_decision import LiveDecisions
 from .native_decision import NativeDecisions
+from .scheduler import Scheduler
 from .storage import BaselineStore, DecisionSnapshotStore, SessionStore
 from .visibility import session_view
 
@@ -191,9 +192,12 @@ def create_app(
             )
             application.state.live_decisions = LiveDecisions(data_dir, application.state.decisions, client)
             application.state.native_decisions = NativeDecisions(data_dir, application.state.decisions, client)
+            application.state.scheduler = Scheduler(
+                application.state.native_decisions, mock_only=type(transport) is httpx.MockTransport,
+            )
             yield
 
-    app = FastAPI(title="Magical Engine · L3.3.1", lifespan=lifespan)
+    app = FastAPI(title="Magical Engine · L3.3.2", lifespan=lifespan)
     app.include_router(decision_router)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *additional_hosts])
 

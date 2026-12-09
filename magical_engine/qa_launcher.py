@@ -317,6 +317,7 @@ def make_app(revision: str):
                 "transport_mode": "MockTransport only; no network fallback", "runtime_instance_id": instance_id,
                 "process_counters": {"initialization_mock_dispatches": mock.initialization_dispatches,
                                      "interactive_mock_dispatches": mock.mock_dispatches,
+                                     "roleplay_mock_dispatches": mock.roleplay_mock_dispatches,
                                      "mock_dispatches": mock.mock_dispatches,
                                      "rejected_requests": mock.rejected_requests},
                 "historical_dispatch_totals": None, "data_isolation": "dedicated QA directory"}

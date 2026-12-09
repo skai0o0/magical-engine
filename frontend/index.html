@@ -177,6 +177,19 @@
           <label>Decision Snapshot đã lưu<select id="decision-saved"></select></label>
           <button id="decision-read" type="button" class="outline" disabled>Đọc snapshot</button>
         </details>
+        <details id="scheduler-panel" hidden>
+          <summary>Scheduler</summary>
+          <label>Round<select id="scheduler-round"></select></label>
+          <label>Event kích hoạt<select id="scheduler-event"></select></label>
+          <div class="composer-actions">
+            <button id="scheduler-preview" type="button" class="outline">Xem trước đánh giá</button>
+            <button id="scheduler-confirm" type="button" class="primary" disabled>Xác nhận chạy mock</button>
+            <button id="scheduler-read" type="button" class="outline">Tải kết quả</button>
+            <button id="scheduler-copy" type="button" class="outline" disabled>Sao chép bằng chứng</button>
+          </div>
+          <p id="scheduler-status" role="status" class="status"></p>
+          <div id="scheduler-result"></div>
+        </details>
         <details id="request-panel">
           <summary>Context đã gửi</summary>
           <p id="request-meta" class="muted">Chưa có lượt inference.</p>

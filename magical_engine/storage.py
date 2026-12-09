@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
@@ -299,9 +300,11 @@ class SessionStore:
             row = db.execute("SELECT generation_mode FROM group_sessions WHERE id = ?", (session_id,)).fetchone()
             return row["generation_mode"] if row is not None else None
 
-    def get_group(self, session_id: str) -> dict | None:
-        with closing(self.connect()) as db:
-            db.execute("BEGIN")
+    def get_group(self, session_id: str, *, transaction: sqlite3.Connection | None = None) -> dict | None:
+        connection = closing(self.connect()) if transaction is None else nullcontext(transaction)
+        with connection as db:
+            if transaction is None:
+                db.execute("BEGIN")
             session = db.execute("SELECT * FROM group_sessions WHERE id = ?", (session_id,)).fetchone()
             if not session:
                 return None
@@ -418,8 +421,13 @@ class SessionStore:
             """, (round_id, session_id))
             return cursor.rowcount == 1
 
-    def record_round_dispatch(self, session_id: str, round_id: str) -> int:
+    def record_round_dispatch(
+        self, session_id: str, round_id: str, *, validate_state: Callable[[dict | None], None] | None = None,
+    ) -> int:
         with closing(self.connect()) as db, db:
+            if validate_state is not None:
+                db.execute("BEGIN IMMEDIATE")
+                validate_state(self.get_group(session_id, transaction=db))
             row = db.execute("""
                 UPDATE group_rounds SET api_calls = api_calls + 1
                 WHERE id = ? AND session_id = ? AND generation_mode = 'sequential' AND state = 'open'
@@ -431,11 +439,14 @@ class SessionStore:
 
     def append_sequential_generation(
         self, session_id: str, round_id: str, sequence: int, snapshot: dict, legacy_scenario: str,
+        *, validate_state: Callable[[dict | None], None] | None = None,
     ) -> dict:
         turn, = snapshot["micro_turns"]
         event = {**turn, "id": str(uuid4()), "sequence": sequence, "generation_id": snapshot["id"]}
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if validate_state is not None:
+                validate_state(self.get_group(session_id, transaction=db))
             row = db.execute("""
                 SELECT (
                     SELECT MAX(sequence) + 1 FROM group_events WHERE session_id = ? AND round_id = ?

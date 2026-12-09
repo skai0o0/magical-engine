@@ -204,8 +204,15 @@ class DecisionDispatch:
     def capture(self, session: str, round_id: str, npc: str) -> tuple[dict, dict]:
         try:
             state = self.foundation.engine.get_session(session)
+        except LocalError:
+            raise DecisionRequestError("Không tìm thấy scope Decision.", 404, "scope_missing") from None
+        return self.capture_state(state, round_id, npc)
+
+    @staticmethod
+    def capture_state(state: dict, round_id: str, npc: str) -> tuple[dict, dict]:
+        try:
             projection, trace = decision_projection(state, npc, round_id)
-        except (LocalError, ContextSelectionError):
+        except ContextSelectionError:
             raise DecisionRequestError("Không tìm thấy scope Decision.", 404, "scope_missing") from None
         selected = next(item for item in state["rounds"] if item["id"] == round_id)
         head = state["rounds"][-1]

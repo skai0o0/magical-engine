@@ -1,6 +1,7 @@
 """Local configuration, preview, reservations and snapshots for native Decisions."""
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, perf_counter
@@ -11,11 +12,24 @@ import httpx
 from pydantic import Field
 
 from .core import now
-from .decision import MAX_PAYLOAD_BYTES, DecisionFoundation, DecisionRequestError, Identifier
+from .decision import MAX_PAYLOAD_BYTES, ChoiceQuestion, DecisionFoundation, DecisionRequestError, Identifier
 from .decision_journal import DecisionConfirmation, DecisionJournal
 from .decision_profile import Count, DecisionProfileStore, StrictModel, digest, json_bytes, reject_secrets
 from .live_decision import PREVIEW_SECONDS, QUESTIONS, DecisionDispatch
 from .native_decision_adapter import ENDPOINT, MAPPING_VERSION, NativeDecisionAdapter, request_body
+
+
+DISPOSITION = "proposal.speaker_disposition"
+SCHEDULER_QUESTIONS = {
+    "speak_now": QUESTIONS["speak_now"],
+    "response_urgency": QUESTIONS["response_urgency"],
+    DISPOSITION: ChoiceQuestion(
+        question_id=DISPOSITION, kind="choice",
+        text="Dựa trên những gì nhân vật biết và có thể làm trong cảnh hiện tại, nhân vật chọn lên tiếng bây giờ hay chủ động giữ im lặng?",
+        choices=[{"id": "speak", "label": "Chọn lên tiếng lúc này"},
+                 {"id": "withhold", "label": "Chủ động giữ im lặng trong lượt đánh giá này"}],
+    ),
+}
 
 
 class NativeLimits(StrictModel):
@@ -70,10 +84,11 @@ class NativeSelection(StrictModel):
     npc_id: Identifier
     questions: list[CatalogEntry] = Field(min_length=1, max_length=3)
 
-    def resolve(self) -> dict[str, dict]:
+    def resolve(self, *, scheduler: bool = False) -> dict[str, dict]:
+        catalog = SCHEDULER_QUESTIONS if scheduler else QUESTIONS
         resolved = {}
         for entry in self.questions:
-            question = QUESTIONS.get(entry.question_id)
+            question = catalog.get(entry.question_id)
             if question is None or entry.question_id in resolved:
                 raise DecisionRequestError("Danh mục câu hỏi không hợp lệ hoặc trùng ID.")
             resolved[entry.question_id] = question.model_dump()
@@ -162,23 +177,12 @@ class NativeDecisions(DecisionDispatch):
         profile = self.profiles.load()
         grant = self.journal.grant(profile.revision if profile else None)
         issues = self.readiness(profile, grant)
-        body = request_body(profile, projection, questions) if profile else None
-        raw = json_bytes(body) if body else None
-        if body:
-            reject_secrets(body)
-        byte_count = len(raw) if raw else None
-        budget = {"policy": profile.budget_policy.model_dump() if profile else None,
-                  "question_count": len(questions), "request_bytes": byte_count,
-                  "estimated_request_tokens": (byte_count + 2) // 3 if byte_count else None,
-                  "exact_prompt_tokens": None, "hard_token_limit": False,
-                  "timeout_ms": profile.timeout_ms if profile else None, "concurrency": 1}
-        if profile and (byte_count > profile.budget_policy.max_body_bytes or
-                        (grant and (byte_count > grant["remaining"]["total_body_bytes"] or
-                                    len(questions) > grant["remaining"]["total_questions"]))):
+        proof = self.build_proof(selection, projection, trace, profile, questions)
+        budget = proof["budget"]
+        if profile and (budget["request_bytes"] > profile.budget_policy.max_body_bytes or
+                        (grant and (budget["request_bytes"] > grant["remaining"]["total_body_bytes"] or
+                                    budget["question_count"] > grant["remaining"]["total_questions"]))):
             issues.append("budget_exceeded")
-        proof = {"projection": projection, "projection_fingerprint": self.projection_hash(projection),
-                 "trace": trace, "questions": selection.model_dump()["questions"], "catalog": questions,
-                 "request": body, "request_hash": digest(raw) if raw else None, "budget": budget}
         preview_id = None
         if not issues:
             current = monotonic()
@@ -190,12 +194,32 @@ class NativeDecisions(DecisionDispatch):
                                                       profile.revision, grant["id"], proof)
         return {**proof, "preview_id": preview_id, "ready": not issues, "reasons": issues, "grant": grant}
 
+    def build_proof(
+        self, selection: NativeSelection, projection: dict, trace: dict, profile: NativeProfile | None,
+        questions: dict,
+    ) -> dict:
+        body = request_body(profile, projection, questions) if profile else None
+        raw = json_bytes(body) if body else None
+        if body:
+            reject_secrets(body)
+        byte_count = len(raw) if raw else None
+        budget = {"policy": profile.budget_policy.model_dump() if profile else None,
+                  "question_count": len(questions), "request_bytes": byte_count,
+                  "estimated_request_tokens": (byte_count + 2) // 3 if byte_count else None,
+                  "exact_prompt_tokens": None, "hard_token_limit": False,
+                  "timeout_ms": profile.timeout_ms if profile else None, "concurrency": 1}
+        return {"projection": projection, "projection_fingerprint": self.projection_hash(projection),
+                 "trace": trace, "questions": selection.model_dump()["questions"], "catalog": questions,
+                 "request": body, "request_hash": digest(raw) if raw else None, "budget": budget}
+
     def _stale(self, snapshot: dict) -> bool:
         trace = snapshot["trace"]
         try:
             projection, current = self.capture(trace["session_id"], trace["round_id"], trace["npc_id"])
             profile = self.profiles.load()
-            catalog = NativeSelection(npc_id=trace["npc_id"], questions=snapshot["questions"]).resolve()
+            catalog = NativeSelection(npc_id=trace["npc_id"], questions=snapshot["questions"]).resolve(
+                scheduler="scheduler" in snapshot,
+            )
         except DecisionRequestError:
             return True
         return (current != trace or self.projection_hash(projection) != snapshot["projection_fingerprint"]
@@ -221,43 +245,60 @@ class NativeDecisions(DecisionDispatch):
                 raise DecisionRequestError("Không tìm thấy scope Decision.", 404, "scope_missing")
             if not preview or preview.expires <= monotonic():
                 raise DecisionRequestError("Preview hết hạn hoặc không còn hiệu lực.", 409, "stale_preview")
-            proof = preview.proof
-            with self.journal.transaction() as db:
-                profile = self.profiles.load()
-                if not profile or profile.revision != preview.revision:
-                    raise DecisionRequestError("Native profile đã thay đổi.", 409, "stale_preview")
-                snapshot = {**proof, "id": str(uuid4()), "created_at": now(), "schema_version": 3,
-                            "mode": "native", "contract_version": 1, "projection_version": 1,
-                            "mapping_version": MAPPING_VERSION, "profile_revision": profile.revision,
-                            "runtime_fingerprint": self.route_fingerprint(profile),
-                            "confirmation_id": str(confirmation.confirmation_id), "preview_id": str(confirmation.preview_id),
-                            "grant_id": preview.grant_id, "adapter": {"id": "openrouter-decisions", "model": profile.model},
-                            "approved_route": {"endpoint": ENDPOINT, "provider_slug": profile.provider_slug,
-                                               "returned_provider": profile.returned_provider,
-                                               "returned_models": profile.returned_models,
-                                               "data_collection": profile.data_collection},
-                            "dispatch_state": "reserved", "adapter_calls": None, "answers": {}, "error": None,
-                            "latency_ms": None, "provider_identity": None, "usage": None, "http_status": None}
-                if self._stale(snapshot):
-                    raise DecisionRequestError("Context hoặc catalog Decision đã thay đổi.", 409, "stale_preview")
-                grant = self.journal.active(db, profile.revision)
-                key = native_key()
-                if (not key or not profile.enabled or not profile.route_approved or profile.budget_policy.mode != "managed"
-                        or DecisionJournal.has_drift(db, snapshot["runtime_fingerprint"])):
-                    raise DecisionRequestError("Native route không còn sẵn sàng.", 409, "capability_unverified")
-                if not grant or grant["id"] != preview.grant_id:
-                    raise DecisionRequestError("Grant của preview đã thay đổi.", 409, "grant_unavailable")
-                snapshot["reservation"] = {"dispatches": 1, "questions": proof["budget"]["question_count"],
-                                           "body_bytes": proof["budget"]["request_bytes"]}
-                reject_secrets(snapshot)
-                self.journal.reserve(db, confirmation, grant["id"], snapshot)
-            self.previews.pop(str(confirmation.preview_id), None)
-            started = perf_counter()
-            outcome = await self.adapter.evaluate(profile, proof["request"], proof["catalog"], key)
-            uncertain = ((outcome["error"] or {}).get("code") in {"timeout", "transport_error"}
-                         or outcome["http_status"] is None)
-            snapshot.update(outcome, adapter_calls=1, dispatch_state="outcome_unknown" if uncertain else "completed",
-                            latency_ms=round((perf_counter() - started) * 1000, 3))
-            self.snapshots.create(snapshot)
-            self.journal.finish(snapshot["id"], (snapshot["error"] or {}).get("code") == "runtime_drift")
-            return {**snapshot, "stale": self._stale(snapshot)}
+            return await self.dispatch(preview, confirmation)
+
+    async def dispatch(
+        self, preview: NativePreview, confirmation: DecisionConfirmation, *,
+        validate: Callable[[], None] | None = None,
+    ) -> dict:
+        """Reserve and dispatch an explicitly confirmed preview while holding the journal worker lock."""
+        proof = preview.proof
+        if preview.expires <= monotonic():
+            raise DecisionRequestError("Preview hết hạn.", 409, "stale_preview")
+        with self.journal.transaction() as db:
+            profile = self.profiles.load()
+            if not profile or profile.revision != preview.revision:
+                raise DecisionRequestError("Native profile đã thay đổi.", 409, "stale_preview")
+            snapshot = {**proof, "id": str(uuid4()), "created_at": now(), "schema_version": 3,
+                        "mode": "native", "contract_version": 1, "projection_version": 1,
+                        "mapping_version": MAPPING_VERSION, "profile_revision": profile.revision,
+                        "runtime_fingerprint": self.route_fingerprint(profile),
+                        "confirmation_id": str(confirmation.confirmation_id), "preview_id": str(confirmation.preview_id),
+                        "grant_id": preview.grant_id, "adapter": {"id": "openrouter-decisions", "model": profile.model},
+                        "approved_route": {"endpoint": ENDPOINT, "provider_slug": profile.provider_slug,
+                                           "returned_provider": profile.returned_provider,
+                                           "returned_models": profile.returned_models,
+                                           "data_collection": profile.data_collection},
+                        "dispatch_state": "reserved", "adapter_calls": None, "answers": {}, "error": None,
+                        "latency_ms": None, "provider_identity": None, "usage": None, "http_status": None}
+            if validate is not None:
+                validate()
+            wire = json_bytes(request_body(profile, proof["projection"], proof["catalog"]))
+            if (self._stale(snapshot) or digest(wire) != proof["request_hash"]
+                    or wire != json_bytes(proof["request"]) or len(wire) != proof["budget"]["request_bytes"]
+                    or len(wire) > profile.budget_policy.max_body_bytes):
+                raise DecisionRequestError("Context hoặc catalog Decision đã thay đổi.", 409, "stale_preview")
+            grant = self.journal.active(db, profile.revision)
+            key = native_key()
+            if (not key or not profile.enabled or not profile.route_approved or profile.budget_policy.mode != "managed"
+                    or DecisionJournal.has_drift(db, snapshot["runtime_fingerprint"])):
+                raise DecisionRequestError("Native route không còn sẵn sàng.", 409, "capability_unverified")
+            if not grant or grant["id"] != preview.grant_id:
+                raise DecisionRequestError("Grant của preview đã thay đổi.", 409, "grant_unavailable")
+            snapshot["reservation"] = {"dispatches": 1, "questions": proof["budget"]["question_count"],
+                                       "body_bytes": proof["budget"]["request_bytes"]}
+            reject_secrets(snapshot)
+            self.journal.reserve(db, confirmation, grant["id"], snapshot)
+        self.previews.pop(str(confirmation.preview_id), None)
+        started = perf_counter()
+        outcome = await self.adapter.evaluate(profile, proof["request"], proof["catalog"], key)
+        uncertain = ((outcome["error"] or {}).get("code") in {"timeout", "transport_error"}
+                     or outcome["http_status"] is None)
+        snapshot.update(outcome, adapter_calls=1, dispatch_state="outcome_unknown" if uncertain else "completed",
+                        latency_ms=round((perf_counter() - started) * 1000, 3))
+        self.snapshots.create(snapshot)
+        receipt = None
+        if "scheduler" in snapshot:
+            receipt = (digest(json_bytes(snapshot)), snapshot["dispatch_state"])
+        self.journal.finish(snapshot["id"], (snapshot["error"] or {}).get("code") == "runtime_drift", receipt=receipt)
+        return {**snapshot, "stale": self._stale(snapshot)}

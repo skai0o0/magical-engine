@@ -790,6 +790,133 @@ function decisionJson(label: string, value: unknown, open: boolean) {
   return detail;
 }
 
+interface SchedulerOutcome {
+  id?: string;
+  status: "PAUSED" | "NO_ELIGIBLE_NPC" | "VOLUNTARY_SILENCE" | "SPEAKER_SELECTED";
+  speaker_id?: string | null;
+  reason?: string | null;
+}
+interface SchedulerPreview {
+  preview_id: string | null;
+  status: SchedulerOutcome["status"];
+  reasons: string[];
+  budget?: { max_dispatches: number; total_questions: number; total_body_bytes: number };
+}
+
+const schedulerPanel = get<HTMLDetailsElement>("scheduler-panel");
+const schedulerRound = get<HTMLSelectElement>("scheduler-round");
+const schedulerEvent = get<HTMLSelectElement>("scheduler-event");
+const schedulerStatus = get("scheduler-status");
+const schedulerResult = get("scheduler-result");
+const schedulerPreviewButton = get<HTMLButtonElement>("scheduler-preview");
+const schedulerConfirmButton = get<HTMLButtonElement>("scheduler-confirm");
+const schedulerReadButton = get<HTMLButtonElement>("scheduler-read");
+const schedulerCopyButton = get<HTMLButtonElement>("scheduler-copy");
+let schedulerPreview: { scope: string; id: string; confirmation: string } | null = null;
+let schedulerEvidence: SchedulerOutcome | null = null;
+
+function schedulerScope() {
+  return authoritativeHistory && session?.mode === "group" && schedulerRound.value && schedulerEvent.value
+    ? `${sessionPath()}/rounds/${schedulerRound.value}/events/${schedulerEvent.value}/scheduler` : "";
+}
+
+function clearSchedulerResult() {
+  schedulerPreview = null;
+  schedulerEvidence = null;
+  schedulerResult.replaceChildren();
+  schedulerPreviewButton.textContent = "Xem trước đánh giá";
+  showStatus(schedulerStatus, "");
+}
+
+function syncSchedulerControls(group: GroupSession | null) {
+  schedulerPanel.hidden = !group || !authoritativeHistory;
+  if (!group || !authoritativeHistory) {
+    clearSchedulerResult();
+    schedulerPanel.open = false;
+    schedulerRound.replaceChildren();
+    schedulerEvent.replaceChildren();
+    return;
+  }
+  const rounds = group.rounds.filter(round => round.generation_mode === "sequential" && round.events.length);
+  previewOptions(schedulerRound, rounds.map(round => [round.id, `Round ${round.position + 1}`]),
+    openGroupRound()?.id ?? rounds.at(-1)?.id);
+  const round = rounds.find(item => item.id === schedulerRound.value);
+  const events = round?.events ?? [];
+  previewOptions(schedulerEvent, events.map(event => [
+    event.id, `${event.sequence + 1} · ${group.participants.find(member => member.character_id === event.speaker_id)?.name ?? event.speaker_id}`,
+  ]), events.at(-1)?.id);
+  const scope = schedulerScope();
+  schedulerRound.disabled = busy || !rounds.length;
+  schedulerEvent.disabled = busy || !events.length;
+  schedulerPreviewButton.disabled = busy || !scope || round?.state !== "open" || group.context_mode !== "isolated";
+  schedulerConfirmButton.disabled = schedulerPreviewButton.disabled || schedulerPreview?.scope !== scope;
+  schedulerReadButton.disabled = busy || !scope;
+  schedulerCopyButton.disabled = busy || !scope || !schedulerEvidence?.id;
+}
+
+function showSchedulerOutcome(outcome: SchedulerOutcome) {
+  schedulerEvidence = outcome;
+  const description = [outcome.status, outcome.speaker_id, outcome.reason].filter(Boolean).join(" · ");
+  showStatus(schedulerStatus, description, outcome.status === "PAUSED");
+  schedulerResult.replaceChildren(decisionJson("Bằng chứng Scheduler", outcome, true));
+  schedulerPreviewButton.textContent = outcome.id && outcome.status === "PAUSED" ? "Xem trước thử lại" : "Xem trước đánh giá";
+}
+
+function schedulerAction(action: "read" | "preview" | "confirm") {
+  const scope = schedulerScope();
+  if (!scope) return;
+  void withBusy(async () => {
+    try {
+      if (action === "read") {
+        const saved = await api<{ available: boolean; outcome: SchedulerOutcome | null }>(historyPath(scope));
+        if (saved.outcome) showSchedulerOutcome(saved.outcome);
+        else showStatus(schedulerStatus, saved.available ? "Chưa có kết quả." : "Scheduler cần runtime mock.");
+      } else if (action === "preview") {
+        schedulerPreview = null;
+        const proof = await api<SchedulerPreview>(historyPath(scope + "/preview"), "POST");
+        if (proof.preview_id) {
+          schedulerPreview = { scope, id: proof.preview_id, confirmation: crypto.randomUUID() };
+        }
+        const budget = proof.budget;
+        showStatus(schedulerStatus, proof.preview_id && budget
+          ? `Mock · ${budget.max_dispatches} request · ${budget.total_questions} câu · ${budget.total_body_bytes} byte`
+          : [proof.status, ...proof.reasons].join(" · "), !proof.preview_id);
+        schedulerResult.replaceChildren(decisionJson("Kế hoạch đánh giá", proof, true));
+      } else if (schedulerPreview?.scope === scope) {
+        const outcome = await api<SchedulerOutcome>(historyPath(scope + "/confirm"), "POST", {
+          preview_id: schedulerPreview.id, confirmation_id: schedulerPreview.confirmation,
+        });
+        schedulerPreview = null;
+        showSchedulerOutcome(outcome);
+        if (outcome.status === "SPEAKER_SELECTED") {
+          session = await api<GroupSession>(historyPath(sessionPath()));
+          renderHistory();
+        }
+      }
+    } catch (error) {
+      showStatus(schedulerStatus, errorMessage(error), true);
+    }
+  });
+}
+
+schedulerRound.onchange = schedulerEvent.onchange = () => {
+  clearSchedulerResult();
+  syncSchedulerControls(session?.mode === "group" ? session : null);
+  schedulerAction("read");
+};
+schedulerReadButton.onclick = () => schedulerAction("read");
+schedulerPreviewButton.onclick = () => schedulerAction("preview");
+schedulerConfirmButton.onclick = () => schedulerAction("confirm");
+schedulerCopyButton.onclick = async () => {
+  if (!schedulerEvidence?.id || !schedulerScope()) return;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(schedulerEvidence, null, 2));
+    if (schedulerScope()) showStatus(schedulerStatus, "Đã sao chép bằng chứng.");
+  } catch (error) {
+    if (schedulerScope()) showStatus(schedulerStatus, errorMessage(error), true);
+  }
+};
+
 function syncControls() {
   for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
     "#context-form button, #context-form textarea, #group-cards textarea, #group-cards button",
@@ -810,6 +937,7 @@ function syncControls() {
   const group = session?.mode === "group" ? session : null;
   syncContextPreview(group);
   syncDecisionControls(group);
+  syncSchedulerControls(group);
   const sequential = group?.generation_mode === "sequential";
   const isolated = group?.context_mode === "isolated";
   const open = sequential ? openGroupRound() : undefined;
@@ -1268,6 +1396,7 @@ function renderContextPreview(result: CharacterContextPreview) {
 
 function displaySession(next: Session | null, authoritative = false) {
   clearDecisionInspector();
+  syncSchedulerControls(null);
   session = next;
   authoritativeHistory = next?.mode === "group" && authoritative;
   contextPreviewResult.replaceChildren();
@@ -1532,7 +1661,10 @@ async function renderBaselines() {
 worldSelect.onchange = renderNpcs;
 get<HTMLInputElement>("authoritative-history").onchange = event => {
   const authoritative = (event.currentTarget as HTMLInputElement).checked;
-  if (!authoritative) clearDecisionInspector();
+  if (!authoritative) {
+    clearDecisionInspector();
+    syncSchedulerControls(null);
+  }
   void withBusy(async () => {
     if (session?.mode !== "group") return;
     if (!authoritative) {
