@@ -1,4 +1,8 @@
+import asyncio
 import os
+import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -66,3 +70,85 @@ def test_app_exposes_mock_status_and_blocks_experimental(qa_env, monkeypatch):
         assert client.put('/api/qa/scenario', json={'scenario': 'invalid'}).status_code == 422
         assert client.get('/api/decision-inference?view=authoritative').status_code == 403
         assert client.get('/api/qa/status', headers={'host': 'meqa.skai0o0.id.vn'}).status_code == 400
+
+
+def start_fixture():
+    async def run():
+        app = qa_launcher.make_app('a' * 40)
+        async with app.router.lifespan_context(app):
+            return dict(app.state.qa_seed)
+    return asyncio.run(run())
+
+
+def row_counts(directory):
+    with closing(sqlite3.connect(directory / 'sessions.sqlite3')) as db:
+        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        return {table: db.execute('SELECT count(*) FROM "' + table + '"').fetchone()[0] for table in tables}
+
+
+def test_fixture_restart_reuses_artifacts(qa_env):
+    qa_launcher.check_prerequisites()
+    first = start_fixture()
+    counts = row_counts(qa_env)
+    assert counts['group_sessions'] == 1
+    baseline = qa_env / 'baselines' / 'synthetic-golden.json'
+    baseline.write_bytes(b'unchanged golden baseline')
+    second = start_fixture()
+    assert first == second
+    assert row_counts(qa_env) == counts
+    assert baseline.read_bytes() == b'unchanged golden baseline'
+
+
+@pytest.mark.parametrize('damage', ['snapshot', 'session', 'database', 'corrupt', 'version', 'fixture_version', 'round', 'roster'])
+def test_fixture_damage_fails_before_storage_initialization(qa_env, damage):
+    qa_launcher.check_prerequisites()
+    seed = start_fixture()
+    manifest_path = qa_env / qa_launcher.MANIFEST
+    if damage == 'snapshot':
+        (qa_env / 'decision-snapshots' / (seed['snapshot_v1'] + '.json')).unlink()
+    elif damage == 'database':
+        (qa_env / 'sessions.sqlite3').unlink()
+    elif damage in ('session', 'round', 'roster'):
+        with sqlite3.connect(qa_env / 'sessions.sqlite3') as db:
+            if damage == 'session':
+                db.execute('DELETE FROM group_sessions WHERE id=?', (seed['session_id'],))
+            elif damage == 'round':
+                db.execute('DELETE FROM group_rounds WHERE id=?', (seed['round_id'],))
+            else:
+                db.execute("DELETE FROM group_participants WHERE session_id=? AND character_id='ha'", (seed['session_id'],))
+    elif damage == 'corrupt':
+        manifest_path.write_text('{broken')
+    else:
+        manifest = json.loads(manifest_path.read_text())
+        manifest['fixture_version' if damage == 'fixture_version' else 'schema_version'] = 2
+        manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError, match='fixture manifest or artifacts'):
+        start_fixture()
+    if damage == 'database':
+        assert not (qa_env / 'sessions.sqlite3').exists()
+
+
+def test_interrupted_initialization_is_not_reseeded(qa_env, monkeypatch):
+    qa_launcher.check_prerequisites()
+    original_seed = qa_launcher.seed_session
+    def fail_seed(engine):
+        original_seed(engine)
+        raise RuntimeError('interrupted')
+    monkeypatch.setattr(qa_launcher, 'seed_session', fail_seed)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        start_fixture()
+    assert json.loads((qa_env / qa_launcher.MANIFEST).read_text())['state'] == 'INITIALIZING'
+    counts = row_counts(qa_env)
+    with pytest.raises(RuntimeError, match='fixture manifest or artifacts'):
+        start_fixture()
+    assert row_counts(qa_env) == counts
+
+
+def test_existing_data_without_manifest_is_not_adopted(qa_env):
+    qa_launcher.check_prerequisites()
+    existing = qa_env / 'sessions.sqlite3'
+    existing.write_bytes(b'preserve')
+    with pytest.raises(RuntimeError, match='without a fixture manifest'):
+        start_fixture()
+    assert existing.read_bytes() == b'preserve'
+    assert not (qa_env / qa_launcher.MANIFEST).exists()
