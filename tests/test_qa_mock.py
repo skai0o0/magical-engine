@@ -45,6 +45,9 @@ def test_synthetic_session_visibility(tmp_path):
         assert len(QUESTIONS) == 3
         debug = root + f"/rounds/{seed['round_id']}/decision-context?view=authoritative&npc_id="
         import json
-        assert 'SYNTHETIC_HA_PLAYER_ONLY' not in json.dumps(client.get(debug + 'khanh').json())
-        assert 'SYNTHETIC_HA_PLAYER_ONLY' in json.dumps(client.get(debug + 'ha').json())
+        projections = {npc: json.dumps(client.get(debug + npc).json()) for npc in ('khanh', 'ha', 'phuc')}
+        for npc, projection in projections.items():
+            assert ('SYNTHETIC_HA_PLAYER_ONLY' in projection) == (npc == 'ha')
+            for other in ('khanh', 'ha', 'phuc'):
+                assert (f'SYNTHETIC_PRIVATE_CARD_{other.upper()}' in projection) == (npc == other)
         assert not list((tmp_path / 'baselines').glob('*.json'))

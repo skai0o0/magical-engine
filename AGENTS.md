@@ -68,6 +68,7 @@ GitHub is the shared canonical source of truth: `https://github.com/skai0o0/magi
 - Run required verification before publication. Push using legitimately available Git credentials and authorized network access. Do not force push, rewrite published history, alter baseline tags, or bypass branch protection. If remote HEAD changed unexpectedly, stop and report rather than overwriting it.
 - After push, verify the actual remote branch SHA (not just local HEAD), and provide the full SHA and GitHub commit URL. If a pull request is required, report its URL, head SHA, and merge status; do not claim it has merged.
 - A local commit is not published. If publication fails, preserve the exact commit and checkout and report `BLOCKED_ON_PUBLISH` with evidence. Do not recreate the commit or switch to an unauthorized publication method.
+- Orchestrator Publisher exception: if Developer sandbox restrictions prevent `.git` writes or network access, the Advisor may explicitly assign commit and publication to Nguyệt. This requires an explicit assignment and independent diff verification by the Orchestrator.
 - Before parking at a Product Owner gate, publish completed, authorized, safe work if possible; never publish exposed credentials or unsafe data merely to satisfy this rule.
 
 ## 7. Testing and QA runtime handoff

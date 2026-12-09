@@ -4,9 +4,10 @@ interface QAStatus {
   frontend_index_sha256: string | null;
   fixture: string;
   scenarios: string[];
-  mock_dispatches: number;
-  rejected_requests: number;
-  live_dispatches: number;
+  transport_mode: string;
+  runtime_instance_id: string;
+  process_counters: { mock_dispatches: number; rejected_requests: number };
+  historical_dispatch_totals: null;
   data_isolation: string;
   seeded_session: { session_id: string; round_id: string; seeded: boolean };
 }

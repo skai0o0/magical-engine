@@ -15,6 +15,7 @@ def test_local_and_explicit_hosts_and_origins(tmp_path):
                 permitted_origins=("https://meqa.skai0o0.id.vn",)) as c:
         assert c.get('/api/worlds', headers={'origin': 'http://127.0.0.1'}).status_code == 200
         assert c.get('/api/worlds', headers={'host': 'meqa.skai0o0.id.vn', 'origin': 'https://meqa.skai0o0.id.vn'}).status_code == 200
+        assert c.get('/api/worlds', headers={'host': 'localhost:8144', 'origin': 'https://meqa.skai0o0.id.vn'}).status_code == 403
         assert c.get('/api/worlds', headers={'host': 'unknown.example'}).status_code == 400
         assert c.get('/api/worlds', headers={'host': 'meqa.skai0o0.id.vn', 'origin': 'http://meqa.skai0o0.id.vn'}).status_code == 403
         assert c.get('/api/worlds', headers={'origin': 'https://evil.example', 'x-forwarded-host': 'localhost'}).status_code == 403
@@ -24,6 +25,16 @@ def test_defaults_do_not_enable_public_host(tmp_path):
     with client(tmp_path) as c:
         assert c.get('/api/worlds', headers={'host': 'localhost:8144', 'origin': 'http://localhost:8144'}).status_code == 200
         assert c.get('/api/worlds', headers={'host': 'meqa.skai0o0.id.vn'}).status_code == 400
+
+
+def test_environment_configuration_and_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv('ME_ADDITIONAL_HOSTS', 'example.com')
+    monkeypatch.setenv('ME_PERMITTED_ORIGINS', 'https://example.com')
+    with client(tmp_path) as c:
+        assert c.get('/api/worlds', headers={'host': 'example.com', 'origin': 'https://example.com'}).status_code == 200
+    monkeypatch.setenv('ME_ADDITIONAL_HOSTS', 'example.com,')
+    with pytest.raises(ValueError):
+        create_app(tmp_path)
 
 
 @pytest.mark.parametrize('hosts,origins', [

@@ -16,6 +16,8 @@ def qa_env(tmp_path, monkeypatch):
     monkeypatch.setattr(qa_launcher.pwd, 'getpwnam', lambda _: type('User', (), {'pw_uid': os.geteuid()})())
     monkeypatch.setenv('ME_QA_DATA_DIR', str(directory))
     monkeypatch.setenv('ME_QA_REVISION', 'a' * 40)
+    monkeypatch.setattr(qa_launcher.subprocess, 'run', lambda args, **kwargs: type('Result', (), {
+        'stdout': 'a' * 40 + '\n' if 'rev-parse' in args else ''})())
     for name in qa_launcher.KEY_NAMES:
         monkeypatch.delenv(name, raising=False)
     return directory
@@ -29,6 +31,14 @@ def test_prerequisites_and_rejections(qa_env, monkeypatch):
     monkeypatch.setenv('MAGICAL_ENGINE_API_KEY', SYNTHETIC_KEY)
     monkeypatch.setenv('ME_QA_REVISION', 'invalid')
     with pytest.raises(RuntimeError, match='commit SHA'):
+        qa_launcher.check_prerequisites()
+
+
+@pytest.mark.parametrize('head,status,match', [('b' * 40, '', 'does not match'), ('a' * 40, ' M file\n', 'dirty')])
+def test_revision_attestation_rejects_mismatch_and_dirty(qa_env, monkeypatch, head, status, match):
+    monkeypatch.setattr(qa_launcher.subprocess, 'run', lambda args, **kwargs: type('Result', (), {
+        'stdout': head if 'rev-parse' in args else status})())
+    with pytest.raises(RuntimeError, match=match):
         qa_launcher.check_prerequisites()
 
 
@@ -48,7 +58,8 @@ def test_app_exposes_mock_status_and_blocks_experimental(qa_env, monkeypatch):
         monkeypatch.setenv(name, SYNTHETIC_KEY)
     with TestClient(qa_launcher.make_app('a' * 40), base_url='http://127.0.0.1') as client:
         data = client.get('/api/qa/status').json()
-        assert data['mode'] == 'MOCK' and data['mock_dispatches'] == 0 and data['live_dispatches'] == 0
+        assert data['mode'] == 'MOCK' and data['process_counters']['mock_dispatches'] == 0
+        assert data['historical_dispatch_totals'] is None and data['runtime_instance_id']
         assert data['seeded_session']['seeded']
         assert client.put('/api/qa/scenario', json={'scenario': 'timeout'}).status_code == 200
         assert client.get('/api/qa/status').json()['fixture'] == 'timeout'

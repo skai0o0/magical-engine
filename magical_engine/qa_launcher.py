@@ -5,6 +5,8 @@ import os
 import pwd
 import re
 import stat
+import subprocess
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -32,6 +34,17 @@ def check_prerequisites():
     revision = os.environ.get("ME_QA_REVISION", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise RuntimeError("ME_QA_REVISION must be the reviewed full commit SHA")
+    try:
+        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, check=True,
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+        status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"],
+                                cwd=ROOT, check=True, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("Cannot attest Git revision and working tree") from error
+    if head != revision:
+        raise RuntimeError("QA revision does not match Git HEAD")
+    if status:
+        raise RuntimeError("QA working tree is dirty")
     if any(os.environ.get(key) not in (None, "", SYNTHETIC_KEY) for key in KEY_NAMES):
         raise RuntimeError("Remove non-synthetic inference credentials from the environment")
     if QA_DIR.is_symlink() or not QA_DIR.is_dir() or QA_DIR.resolve() != QA_DIR:
@@ -63,7 +76,8 @@ class Scenario(BaseModel):
 
 def make_app(revision: str):
     mock = QAMock()
-    app = create_app(QA_DIR, httpx.MockTransport(mock))
+    app = create_app(QA_DIR, httpx.MockTransport(mock), additional_hosts=(), permitted_origins=())
+    instance_id = str(uuid4())
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -99,8 +113,10 @@ def make_app(revision: str):
         asset_identity = hashlib.sha256(index.read_bytes()).hexdigest() if index.is_file() else None
         return {"mode": "MOCK", "declared_revision": revision, "frontend_index_sha256": asset_identity,
                 "fixture": mock.scenario, "scenarios": SCENARIOS, "seeded_session": app.state.qa_seed,
-                "mock_dispatches": mock.mock_dispatches, "rejected_requests": mock.rejected_requests,
-                "live_dispatches": 0, "data_isolation": "dedicated QA directory"}
+                "transport_mode": "MockTransport only; no network fallback", "runtime_instance_id": instance_id,
+                "process_counters": {"mock_dispatches": mock.mock_dispatches,
+                                     "rejected_requests": mock.rejected_requests},
+                "historical_dispatch_totals": None, "data_isolation": "dedicated QA directory"}
 
     @app.put("/api/qa/scenario")
     async def scenario(input: Scenario):

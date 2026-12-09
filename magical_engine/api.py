@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
@@ -158,8 +159,16 @@ def validate_access_config(hosts: tuple[str, ...], origins: tuple[str, ...]) -> 
 
 def create_app(
     data_dir: Path = ROOT / ".local", transport: httpx.AsyncBaseTransport | None = None,
-    *, additional_hosts: tuple[str, ...] = (), permitted_origins: tuple[str, ...] = (),
+    *, additional_hosts: tuple[str, ...] | None = None, permitted_origins: tuple[str, ...] | None = None,
 ) -> FastAPI:
+    def configured(name: str) -> tuple[str, ...]:
+        value = os.environ.get(name, "")
+        return tuple(value.split(",")) if value else ()
+
+    if additional_hosts is None:
+        additional_hosts = configured("ME_ADDITIONAL_HOSTS")
+    if permitted_origins is None:
+        permitted_origins = configured("ME_PERMITTED_ORIGINS")
     validate_access_config(additional_hosts, permitted_origins)
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -193,7 +202,8 @@ def create_app(
         origin = request.headers.get("origin")
         if (origin and not (re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?", request.headers.get("host", ""))
                             and origin == f"http://{request.headers.get('host')}")
-                and origin not in permitted_origins):
+                and not (origin in permitted_origins
+                         and urlsplit(origin).netloc == request.headers.get("host", ""))):
             return JSONResponse({"detail": "Origin không thuộc giao diện local."}, 403)
         response = await call_next(request)
         if request.url.path.startswith("/api/"):
