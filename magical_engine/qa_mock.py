@@ -13,6 +13,7 @@ SCENARIOS = (
     "success", "partial_refusal", "missing_distribution", "score_tie", "unknown_answer_id",
     "duplicate_json_key", "invalid_response", "timeout", "runtime_drift",
 )
+EXPERIMENTAL_ENDPOINT = "https://qa-decision.invalid/v1"
 SYNTHETIC_KEY = "magical-engine-qa-synthetic-key"
 
 
@@ -30,6 +31,15 @@ class QAMock:
         self.scenario = scenario
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if (self.initializing and request.method == "POST"
+                and str(request.url) == EXPERIMENTAL_ENDPOINT + "/chat/completions"
+                and request.headers.get("authorization") == "Bearer " + SYNTHETIC_KEY):
+            self.initialization_dispatches += 1
+            return httpx.Response(200, json={
+                "model": "qa-synthetic", "system_fingerprint": "qa-synthetic-runtime",
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"value":0.25}'}}],
+                "usage": {"prompt_tokens": 450, "completion_tokens": 12, "total_tokens": 462},
+            })
         # No request is ever delegated to a network transport, even on a mismatch.
         if (request.method != "POST" or str(request.url) != ENDPOINT
                 or request.headers.get("authorization") != "Bearer " + SYNTHETIC_KEY):
