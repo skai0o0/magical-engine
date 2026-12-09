@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -40,6 +41,9 @@ class OpenAICompatible:
                     timeout=config.timeout_seconds, follow_redirects=False,
                 ) as response:
                     if response.is_error or response.is_redirect:
+                        request_id = response.headers.get("x-request-id")
+                        if not request_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+                            request_id = None
                         if response.status_code in (400, 413, 422):
                             raw_error = (await response.aread()).decode("utf-8", "replace").lower()
                             if response.status_code == 413 or any(
@@ -49,8 +53,8 @@ class OpenAICompatible:
                                     "too many tokens",
                                 )
                             ):
-                                raise InferenceError("Provider từ chối vì vượt giới hạn context.")
-                        raise InferenceError(f"Provider trả lỗi HTTP {response.status_code}.")
+                                raise InferenceError("Provider từ chối vì vượt giới hạn context.", code="http_rejection", status=response.status_code, request_id=request_id)
+                        raise InferenceError(f"Provider trả lỗi HTTP {response.status_code}.", code="http_rejection", status=response.status_code, request_id=request_id)
                     if config.streaming:
                         async for event in self.stream_events(response, strict_completion=strict_completion):
                             yield event
@@ -61,9 +65,9 @@ class OpenAICompatible:
                             raise InferenceError("Provider chưa xác nhận kết thúc batch bằng finish_reason=stop.")
                         yield event
         except (TimeoutError, httpx.TimeoutException):
-            raise InferenceError("Inference quá thời gian chờ.") from None
+            raise InferenceError("Inference quá thời gian chờ.", code="timeout") from None
         except (httpx.HTTPError, httpx.InvalidURL):
-            raise InferenceError("Kết nối inference gặp lỗi hoặc bị gián đoạn.") from None
+            raise InferenceError("Kết nối inference gặp lỗi hoặc bị gián đoạn.", code="transport_failure") from None
         except (TypeError, ValueError):
             raise InferenceError("Provider trả dữ liệu inference không hợp lệ.") from None
 
@@ -165,7 +169,7 @@ class OpenRouter(OpenAICompatible):
         request = super().payload(config, messages)
         request.pop("reasoning_effort", None)
         request.pop(config.output_field)
-        request["max_completion_tokens"] = config.max_output_tokens
+        request[config.openrouter_output_field] = config.max_output_tokens
         request["provider"] = {"allow_fallbacks": False, "require_parameters": True}
         if config.reasoning_effort:
             request["reasoning"] = {"effort": config.reasoning_effort, "exclude": True}

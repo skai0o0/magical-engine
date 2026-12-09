@@ -548,6 +548,15 @@ class Roleplay:
                 message = str(error)
             failure = {"type": "error", "stage": stage, "code": f"{mode}_{stage}_failed",
                        "message": message, "api_calls": api_calls}
+            if isinstance(error, InferenceError) and stage == "provider":
+                request_id = error.request_id
+                if request_id and any(secret in request_id for secret in self.config.secrets()):
+                    request_id = None
+                failure["provider_failure"] = {
+                    "stage": stage, "code": error.code, "http_status": error.status,
+                    "elapsed_ms": round((perf_counter() - started) * 1000),
+                    "request_id": request_id, "financial_outcome": "unknown",
+                }
             if validate_state is not None and isinstance(error, LocalError) and hasattr(error, "code"):
                 failure["validation_code"] = error.code
             if round_ is not None:

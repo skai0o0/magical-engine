@@ -1656,7 +1656,6 @@ function syncProfileFields() {
     : openRouter
       ? `Cần đặt ${keyName} trên server.`
       : `Chỉ cần đặt ${keyName} nếu server yêu cầu API key.`;
-  get("output-field-label").hidden = openRouter;
   get("reasoning-field-label").hidden = openRouter;
   get("reasoning-reserve-label").hidden = checked("output_includes_reasoning");
   configField("reasoning_effort").disabled = !openRouter && !checked("reasoning_field");
@@ -1814,9 +1813,13 @@ regenerate.onclick = () => void runTurn(true);
 get("open-config").onclick = () => {
   configForm.reset();
   for (const [name, value] of Object.entries(config.settings ?? {})) {
+    if (name === "openrouter_output_field") continue;
     const field = configField(name);
     if (field instanceof HTMLInputElement && field.type === "checkbox") field.checked = !!value;
     else field.value = value == null ? "" : String(value);
+  }
+  if (config.settings?.provider === "openrouter") {
+    configField("output_field").value = String(config.settings.openrouter_output_field ?? "max_completion_tokens");
   }
   syncProfileFields();
   showStatus(configStatus, "");
@@ -1847,7 +1850,8 @@ configForm.onsubmit = async event => {
       temperature: numeric("temperature"),
       top_p: numeric("top_p"),
       timeout_seconds: numeric("timeout_seconds"),
-      output_field: openRouter ? "max_tokens" : configField("output_field").value,
+      output_field: openRouter ? (config.settings?.output_field ?? "max_tokens") : configField("output_field").value,
+      openrouter_output_field: openRouter ? configField("output_field").value : (config.settings?.openrouter_output_field ?? "max_completion_tokens"),
       streaming: checked("streaming"),
       include_stream_usage: checked("streaming") && checked("include_stream_usage"),
       reasoning_field: !openRouter && checked("reasoning_field") ? "reasoning_effort" : null,

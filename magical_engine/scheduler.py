@@ -635,6 +635,7 @@ class Scheduler:
         failure = "roleplay_failed"
         dispatches = 0
         uncertain = False
+        provider_failure = None
         try:
             async with aclosing(self.engine.run_sequential_turn(
                 session, round_id, record["speaker_id"], pin["trigger_observers"],
@@ -652,9 +653,11 @@ class Scheduler:
                     elif event["type"] == "error":
                         failure = event.get("validation_code", event["code"])
                         uncertain = permit is not None and event["stage"] == "provider"
+                        provider_failure = event.get("provider_failure")
         except LocalError as error:
             failure = getattr(error, "code", "round_unavailable")
         return {**record, "status": "PAUSED", "speaker_id": None,
                 "reason": "execution_outcome_unknown" if uncertain else failure,
                 "execution": "started" if uncertain else "failed" if dispatches else None,
-                "roleplay_dispatches": None if uncertain else dispatches}
+                "roleplay_dispatches": None if uncertain else dispatches,
+                **({"provider_failure": provider_failure} if provider_failure else {})}

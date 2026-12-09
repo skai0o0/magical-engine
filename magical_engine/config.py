@@ -28,6 +28,8 @@ class ProviderConfig(BaseModel):
     include_stream_usage: bool = False
     timeout_seconds: float = Field(default=90, gt=0, le=900)
     output_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    # Older OpenRouter profiles stored output_field but ignored it on the wire.
+    openrouter_output_field: Literal["max_tokens", "max_completion_tokens"] = "max_completion_tokens"
 
     @field_validator("base_url")
     @classmethod
