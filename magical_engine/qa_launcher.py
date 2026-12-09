@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from .api import ROOT, create_app
-from .decision import DecisionInput
+from .decision import DecisionInput, validate_result
 from .qa_fixtures import NPCS, QUESTIONS, seed_session
 from .qa_mock import QAMock, SCENARIOS, SYNTHETIC_KEY, EXPERIMENTAL_ENDPOINT
 from .decision_profile import DecisionProfileEdit, RuntimeBinding, digest
@@ -81,7 +81,7 @@ def validate_fixture(manifest):
                     or snapshot["trace"]["session_id"] != manifest["session_id"]
                     or snapshot["trace"]["round_id"] != manifest["round_id"]
                     or snapshot["trace"]["npc_id"] != NPCS[0] or snapshot["error"] is not None
-                    or not snapshot["projection"] or not snapshot["created_at"] or snapshot["adapter_calls"] != 1):
+                    or snapshot["projection"]["npc_id"] != NPCS[0] or not snapshot["created_at"] or snapshot["adapter_calls"] != 1):
                 raise ValueError("inconsistent snapshot")
             common = {"id", "schema_version", "contract_version", "projection_version", "created_at", "trace",
                       "projection", "error", "adapter", "adapter_calls", "latency_ms", "usage"}
@@ -92,13 +92,20 @@ def validate_fixture(manifest):
                     raise ValueError("incomplete result")
                 if snapshot["question"]["kind"] != "noul" or snapshot["result"] != {"value": 0.25 if version == 2 else 0.5}:
                     raise ValueError("invalid result")
+                if snapshot["question"]["question_id"] != ("speak_now" if version == 2 else "qa_seed_noul"):
+                    raise ValueError("invalid question identity")
+                validate_result(json.dumps(snapshot["result"]), snapshot["question"])
             else:
                 answers = snapshot["answers"]
-                if (set(answers) != {q["question_id"] for q in QUESTIONS}
+                if (snapshot["questions"] != list(QUESTIONS)
+                        or set(answers) != {q["question_id"] for q in QUESTIONS}
                         or any(answer["error"] is not None or not answer["result"] for answer in answers.values())
                         or answers["speak_now"]["result"] != {"value": 0.96}
                         or answers["response_urgency"]["result"] != {"level_id": "high"}):
                     raise ValueError("invalid native answers")
+                catalog = NativeSelection(npc_id=NPCS[0], questions=list(QUESTIONS)).resolve()
+                for question_id, question in catalog.items():
+                    validate_result(json.dumps(answers[question_id]["result"]), question)
         if len(ids) != 3:
             raise ValueError("duplicate snapshot IDs")
         database = QA_DIR / "sessions.sqlite3"
@@ -165,16 +172,18 @@ async def seed_live_snapshots(application, seed):
             os.environ.pop("MAGICAL_ENGINE_DECISION_ALLOWED_BASE_URL", None)
         else:
             os.environ["MAGICAL_ENGINE_DECISION_ALLOWED_BASE_URL"] = old_endpoint
-    native_limits = {"max_dispatches": 2, "total_questions": 5, "total_body_bytes": 65000}
+    native_limits = {"max_dispatches": 1, "total_questions": 3, "total_body_bytes": 65000}
     profile = native.save_profile(NativeProfileEdit.model_validate({"enabled": True, "model": "typesafe/jev-1.13",
         "provider_slug": "typesafe", "returned_models": ["typesafe/jev-1.13-20260917"],
         "returned_provider": "TypeSafe", "route_approved": True, "expected_revision": None,
-        "budget_policy": {**native_limits, "max_body_bytes": 32000}}))["profile"]
-    native.issue_grant(NativeGrantInput(**native_limits, profile_revision=profile["revision"], expected_grant_id=None))
+        "budget_policy": {"max_dispatches": 2, "total_questions": 5,
+                          "total_body_bytes": 65000, "max_body_bytes": 32000}}))["profile"]
+    grant = native.issue_grant(NativeGrantInput(**native_limits, profile_revision=profile["revision"], expected_grant_id=None))
     pre = native.preview(session, round_id, NativeSelection(npc_id="khanh", questions=QUESTIONS))
     if not pre["ready"]:
         raise RuntimeError(f"Synthetic native preview unavailable: {pre['reasons']}")
     v3 = await native.confirm(session, round_id, DecisionConfirmation(preview_id=pre["preview_id"], confirmation_id=uuid4()))
+    native.revoke(grant["id"])
     return v2, v3
 
 
@@ -227,6 +236,10 @@ def check_prerequisites():
             raise RuntimeError("QA data contains an unsupported filesystem entry")
         if path.is_file() and path.stat().st_nlink != 1:
             raise RuntimeError("QA data must not contain hard-linked files")
+    return revision
+
+
+def prepare_marker():
     marker = QA_DIR / MARKER
     if not marker.exists():
         if any(QA_DIR.iterdir()):
@@ -234,7 +247,6 @@ def check_prerequisites():
         marker.write_text("synthetic QA data only\n", encoding="utf-8")
     elif marker.read_text(encoding="utf-8") != "synthetic QA data only\n":
         raise RuntimeError("QA directory marker is invalid")
-    return revision
 
 
 class Scenario(BaseModel):
@@ -329,6 +341,7 @@ def main():
             fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("QA launcher is already running") from None
+        prepare_marker()
         for key in KEY_NAMES:
             os.environ[key] = SYNTHETIC_KEY
         app = make_app(revision)
