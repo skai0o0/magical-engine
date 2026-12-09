@@ -1,4 +1,5 @@
 import "./style.css";
+import { initializeQA } from "./qa";
 
 interface Npc { id: string; name: string; summary: string }
 interface World { id: string; name: string; summary: string; npcs: Npc[] }
@@ -1753,3 +1754,5 @@ async function initialize() {
 }
 
 void initialize();
+
+void initializeQA();
